@@ -1111,8 +1111,11 @@ void OpenXrApp::handleInput(const XrFrameState& frameState) {
     // 头部姿态先算：3DoF 手柄姿态相对头部，需要头部朝向合成世界方向。
     locateHeadRay(now);
 
+    // 华为 Runtime 只有在 LOCAL 参考空间下定位 aim 空间才会返回有效 flags
+    // （用 VIEW 空间定位会得到 locationFlags=0x0，射线就只剩头前合成的那一支）。
+    // 与 PULSAR-Home 已验证可用的写法保持一致：优先 LOCAL，VIEW 仅作兜底。
     const XrSpace aimRefSpace =
-            viewSpace_ != XR_NULL_HANDLE ? viewSpace_ : localSpace_;
+            localSpace_ != XR_NULL_HANDLE ? localSpace_ : viewSpace_;
     for (int hand = 0; hand < 2; ++hand) {
         XrActionStateGetInfo getInfo{XR_TYPE_ACTION_STATE_GET_INFO};
         getInfo.next = nullptr;
@@ -1123,10 +1126,10 @@ void OpenXrApp::handleInput(const XrFrameState& frameState) {
         xrGetActionStatePose(session_, &getInfo, &poseState);
 
         // 诊断：每 2 秒打一次 aim 姿态状态，区分"运行时不活跃"与"定位无效"
-        static XrTime lastAimLog = 0;
-        const bool aimLog = now - lastAimLog > 2000000000LL;
+        static XrTime lastAimLog[2] = {0, 0};
+        const bool aimLog = now - lastAimLog[hand] > 2000000000LL;
         if (aimLog) {
-            lastAimLog = now;
+            lastAimLog[hand] = now;
             __android_log_print(ANDROID_LOG_INFO, "HvrCastXr", "aim[%d] isActive=%d", hand,
                                 poseState.isActive == XR_TRUE ? 1 : 0);
         }
