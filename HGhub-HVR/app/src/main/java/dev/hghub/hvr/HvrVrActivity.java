@@ -78,20 +78,42 @@ public final class HvrVrActivity extends Activity implements SurfaceHolder.Callb
 
     /**
      * VR 大屏适配：WebView 里的 &lt;video&gt; 是独立视频层，View.draw() 拿不到画面，
-     * 上传给 OpenXR 的纹理里只有静态封面。这里把正在播放的视频逐帧画进一个
-     * &lt;canvas&gt; 镜像（canvas 属于普通 DOM，能被 draw 到），并通知宿主提高取帧频率，
-     * VR 里就是会动的画面。
+     * 上传给 OpenXR 的纹理里只有静态封面。这里做两件事：
+     * 1. 嗅探 hls.js 拉的插件代理清单地址，页面视频一开始播就交给原生播放器硬解
+     *    （4K/8K 片源、色彩由解码器直出，VR 里不再靠 WebView 逐帧抓图）；
+     * 2. 交接失败或拿不到清单时，退回把视频逐帧画进 &lt;canvas&gt; 镜像的兜底方案。
      */
     private static final String VR_ADAPT_JS = """
             (function(){
               if(window.__hvrAdapt)return;window.__hvrAdapt=1;
               var s=document.createElement('style');s.id='hvr-adapt';
+              // 软件光栅化时毛玻璃最贵，去掉它；其余滤镜/阴影保持页面原样，避免界面偏色。
               s.textContent='video{visibility:hidden!important}'
-                // 页面大量用 Tailwind 的 backdrop-blur / 阴影，软件光栅化时极慢（实测每帧 135ms→74ms）。
-                +'*{backdrop-filter:none!important;-webkit-backdrop-filter:none!important;'
-                +'filter:none!important;box-shadow:none!important;text-shadow:none!important}';
-              document.head.appendChild(s);
-              var br=window.HGhubHVRBridge,canvas=null,video=null,last=0,live=false;
+                +'*{backdrop-filter:none!important;-webkit-backdrop-filter:none!important}';
+              (document.head||document.documentElement).appendChild(s);
+              // hls.js 用 XHR 取 m3u8：记下 mpegurl 响应的地址，交给原生 HLS 引擎。
+              if(!window.__hvrXhr){
+                window.__hvrXhr=1;
+                var rawOpen=XMLHttpRequest.prototype.open;
+                XMLHttpRequest.prototype.open=function(){
+                  try{
+                    var u=arguments[1],x=this;
+                    if(typeof u==='string'&&u.indexOf('/hpp/')>=0){
+                      x.addEventListener('loadend',function(){
+                        try{
+                          var ct=x.getResponseHeader('content-type')||'';
+                          var t=x.responseText||'';
+                          if(ct.indexOf('mpegurl')>=0&&t.indexOf('#EXTM3U')===0){
+                            window.__hvrHls=u;window.__hvrHlsAt=Date.now();
+                          }
+                        }catch(e){}
+                      });
+                    }
+                  }catch(e){}
+                  return rawOpen.apply(this,arguments);
+                };
+              }
+              var br=window.HGhubHVRBridge,canvas=null,video=null,last=0,live=false,handed='',handAt=0;
               function stopMirror(){
                 if(canvas){canvas.remove();canvas=null;}
                 video=null;
@@ -133,7 +155,22 @@ public final class HvrVrActivity extends Activity implements SurfaceHolder.Callb
                 if(!live&&br){live=true;try{br.live(true)}catch(e){}}
                 requestAnimationFrame(tick);
               }
+              // 把页面视频交给原生播放器硬解：暂停页面播放（避免双份解码与双声道），
+              // 宿主播放失败会自动退回界面并调用 __hvrResumeVideo 恢复页面播放。
+              function handoff(v){
+                var url=window.__hvrHls;
+                if(!br||!v||!url)return false;
+                if(url===handed)return false;
+                if(Date.now()-(window.__hvrHlsAt||0)>120000)return false;
+                handed=url;handAt=Date.now();window.__hvrHold=1;
+                window.__hvrLastVideo=v;
+                try{v.muted=true;v.pause();}catch(e){}
+                if(canvas)stopMirror();
+                try{br.autoPlay(url,document.title||'');}catch(e){}
+                return true;
+              }
               setInterval(function(){
+                if(window.__hvrHold)return;
                 var vs=document.querySelectorAll('video'),picked=null,big=null,bigA=0;
                 for(var i=0;i<vs.length;i++){
                   var v=vs[i];
@@ -144,6 +181,8 @@ public final class HvrVrActivity extends Activity implements SurfaceHolder.Callb
                   if(a<innerWidth*innerHeight*0.3)continue;
                   picked=v;break;
                 }
+                // 页面视频正在播：优先交接给原生硬解（4K/8K）。
+                if(picked&&Date.now()-handAt>4000&&handoff(picked))return;
                 // 首页推荐流有时会停在首帧（暂停态），VR 里就是一张静态图：主动拉起播放。
                 if(!picked&&big&&bigA>innerWidth*innerHeight*0.3&&big.paused){
                   try{big.muted=false;var pr=big.play();if(pr&&pr.catch)pr.catch(function(){});}catch(e){}
@@ -151,6 +190,14 @@ public final class HvrVrActivity extends Activity implements SurfaceHolder.Callb
                 if(!picked){if(canvas)stopMirror();return;}
                 if(picked!==video){if(canvas)stopMirror();startMirror(picked);}
               },1000);
+              // 原生播放结束/失败退回界面时恢复页面播放。
+              window.__hvrResumeVideo=function(){
+                window.__hvrHold=0;
+                try{
+                  var v=window.__hvrLastVideo;
+                  if(v){v.muted=false;var p=v.play();if(p&&p.catch)p.catch(function(){});}
+                }catch(e){}
+              };
               window.__hvrMirror=function(){
                 return {has:!!canvas,w:canvas?canvas.width:0,err:window.__hvrDrawErr||''};
               };
@@ -202,8 +249,10 @@ public final class HvrVrActivity extends Activity implements SurfaceHolder.Callb
     private Uri videoUri;
     private String videoUrl;
     private String videoTitle;
-    /** 本地化后的 HLS 播放列表路径（为空则直接播原始地址）。 */
-    private volatile String localizedSource;
+    /** HLS 本地中转：清单经它交给系统 HLS 引擎（原生硬解，4K/8K）。 */
+    private HlsRelay hlsRelay;
+    /** 实际交给 MediaPlayer 的地址（HLS 为本地中转地址，其它为原始地址）。 */
+    private volatile String playSource;
     private MediaPlayer mediaPlayer;
     private boolean playing;
     /** 本次播放是否由首页推荐流自动交接而来（失败时自动退回界面）。 */
@@ -288,6 +337,7 @@ public final class HvrVrActivity extends Activity implements SurfaceHolder.Callb
             showStatus(message);
         });
 
+        logDecoderCaps();
         runHuaweiRuntimeUpdate();
         try {
             System.loadLibrary("hghub_hvr");
@@ -365,6 +415,49 @@ public final class HvrVrActivity extends Activity implements SurfaceHolder.Callb
         if (webView != null) {
             webView.reload();
             markUiHot(2500);
+        }
+    }
+
+    /** 退回界面时恢复页面视频播放（交接原生播放时页面视频被暂停了）。 */
+    private void resumePageVideo() {
+        if (webView == null) return;
+        try {
+            webView.evaluateJavascript("window.__hvrResumeVideo&&window.__hvrResumeVideo()", null);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /**
+     * 记录硬解器的分辨率上限：8K（7680x4320）能否播放完全取决于它，
+     * 日志用于解释为什么某个变体被降档。
+     */
+    private void logDecoderCaps() {
+        try {
+            final android.media.MediaCodecList list =
+                    new android.media.MediaCodecList(android.media.MediaCodecList.REGULAR_CODECS);
+            for (android.media.MediaCodecInfo info : list.getCodecInfos()) {
+                if (info.isEncoder() || info.getName().contains("secure")) continue;
+                for (String type : info.getSupportedTypes()) {
+                    if (!"video/avc".equals(type) && !"video/hevc".equals(type)) continue;
+                    final android.media.MediaCodecInfo.VideoCapabilities caps =
+                            info.getCapabilitiesForType(type).getVideoCapabilities();
+                    Log.i(TAG, "硬解 " + info.getName() + " " + type
+                            + " 宽 " + caps.getSupportedWidths()
+                            + " 高 " + caps.getSupportedHeights()
+                            + " 4K=" + supported(caps, 3840, 2160)
+                            + " 8K=" + supported(caps, 7680, 4320));
+                }
+            }
+        } catch (Throwable t) {
+            Log.w(TAG, "查询解码能力失败", t);
+        }
+    }
+
+    private static String supported(android.media.MediaCodecInfo.VideoCapabilities caps, int w, int h) {
+        try {
+            return String.valueOf(caps.isSizeSupported(w, h));
+        } catch (Throwable t) {
+            return "查询失败";
         }
     }
 
@@ -617,6 +710,9 @@ public final class HvrVrActivity extends Activity implements SurfaceHolder.Callb
         uiModeActive = true;
         autoHandoff = false;
         releaseMediaPlayer();
+        stopHlsRelay();
+        playSource = null;
+        resumePageVideo();
         HvrPlayback.prepared = false;
         HvrPlayback.playing = false;
         CastNative.uiPointerListener = this::onUiPointerEvent;
@@ -670,53 +766,11 @@ public final class HvrVrActivity extends Activity implements SurfaceHolder.Callb
     }
 
     /**
-     * 把 HLS 播放列表落成本地 .m3u8：MediaPlayer 靠后缀/内容判断 HLS，插件的代理地址
-     * 形如 http://127.0.0.1:port/hpp/&lt;session&gt;/0?v=0，没有后缀会报 what=1；
-     * 同时把相对分片地址补全成绝对地址，MediaPlayer 才能自己取流。
+     * 开始播放：http 地址先在线程里解析播放列表（网络请求不能放主线程）。
      *
-     * @return 本地播放列表路径；不是 m3u8 或下载失败返回 null（回落到原始地址）。
-     */
-    private String localizePlaylist(String url) {
-        if (url == null || !url.startsWith("http")) return null;
-        java.net.HttpURLConnection conn = null;
-        try {
-            final java.net.URL u = new java.net.URL(url);
-            conn = (java.net.HttpURLConnection) u.openConnection();
-            conn.setConnectTimeout(6000);
-            conn.setReadTimeout(6000);
-            final String ct = conn.getContentType();
-            if (ct == null || !ct.toLowerCase().contains("mpegurl")) return null;
-            final java.io.BufferedReader reader = new java.io.BufferedReader(
-                    new java.io.InputStreamReader(conn.getInputStream(), "UTF-8"));
-            final StringBuilder text = new StringBuilder();
-            String line;
-            while ((line = reader.readLine()) != null) {
-                final String trimmed = line.trim();
-                if (trimmed.isEmpty() || trimmed.startsWith("#")) {
-                    text.append(line).append('\n');
-                } else {
-                    text.append(new java.net.URL(u, trimmed)).append('\n');
-                }
-            }
-            reader.close();
-            final java.io.File file = new java.io.File(getCacheDir(), "hvr_playlist.m3u8");
-            try (java.io.FileOutputStream out = new java.io.FileOutputStream(file)) {
-                out.write(text.toString().getBytes("UTF-8"));
-            }
-            Log.i(TAG, "播放列表已保存 " + file + " 长度 " + text.length());
-            return file.getAbsolutePath();
-        } catch (Throwable t) {
-            Log.w(TAG, "播放列表本地化失败: " + url, t);
-            return null;
-        } finally {
-            if (conn != null) conn.disconnect();
-        }
-    }
-
-    /** 渲染线程已创建好 OES 纹理并给出 Surface：用 MediaPlayer 播放视频。 */
-    /**
-     * 开始播放：http 地址先在线程里把 HLS 播放列表落成本地 .m3u8（网络请求不能放主线程），
-     * 再切回主线程创建 MediaPlayer。
+     * <p>HLS 清单交给 {@link HlsRelay}：只保留最高分辨率的一路（4K/8K），以
+     * {@code http://127.0.0.1:port/stream.m3u8} 交给系统 MediaPlayer 的 HLS 引擎，
+     * 由平台完成解封装 + MediaCodec 硬解 + OES 纹理，WebView 不再参与取帧。
      */
     private void startVideo() {
         final String url = videoUrl;
@@ -726,10 +780,69 @@ public final class HvrVrActivity extends Activity implements SurfaceHolder.Callb
         }
         showStatus("正在准备视频…");
         new Thread(() -> {
-            localizedSource = localizePlaylist(url);
+            prepareSource(url);
             runOnUiThread(this::startVideoInner);
-        }, "hvr-playlist").start();
+        }, "hvr-hls").start();
     }
+
+    /** 抓清单并起本地中转；不是 HLS 的地址保持原样直连。 */
+    private void prepareSource(String url) {
+        HlsRelay relay = null;
+        try {
+            relay = HlsRelay.open(url);
+        } catch (Throwable t) {
+            Log.w(TAG, "抓取播放列表失败: " + url, t);
+        }
+        synchronized (this) {
+            stopHlsRelay();
+            hlsRelay = relay;
+            playSource = relay != null ? relay.localUrl() : url;
+        }
+        if (relay != null) {
+            final StringBuilder sb = new StringBuilder();
+            for (HlsRelay.Variant v : relay.variants()) {
+                if (sb.length() > 0) sb.append(" / ");
+                sb.append(v);
+            }
+            Log.i(TAG, "HLS 变体（按分辨率降序）: " + sb);
+        } else {
+            Log.i(TAG, "非 HLS 地址，直接播放: " + url);
+        }
+    }
+
+    private synchronized void stopHlsRelay() {
+        if (hlsRelay != null) {
+            hlsRelay.stop();
+            hlsRelay = null;
+        }
+    }
+
+    /** 分辨率超出硬解能力时的逐级降档；降无可降再退回界面。 */
+    private void onPlaybackFailed(String detail) {
+        final HlsRelay relay = hlsRelay;
+        if (relay != null && relay.hasNext()) {
+            relay.selectNext();
+            Log.w(TAG, "硬解失败，降档重试: " + relay.selectedVariant());
+            showStatus("当前分辨率硬解失败，改用 " + relay.selectedVariant() + " 重试…");
+            releaseMediaPlayer();
+            startVideoInner();
+            return;
+        }
+        showStatus(detail);
+        if (autoHandoff) {
+            autoHandoff = false;
+            Log.w(TAG, "自动交接播放失败，退回原版界面: " + videoUrl);
+            uiHandler.postDelayed(this::enterUiMode, 2500);
+        }
+    }
+
+    /** 打开超时：8K 等超出解码能力的片源常常一直停在 prepared 之前。 */
+    private final Runnable prepareTimeout = () -> {
+        if (mediaPlayer != null && !HvrPlayback.prepared) {
+            Log.w(TAG, "打开视频超时，当前变体可能超出解码能力");
+            onPlaybackFailed("视频打开超时（分辨率可能超出设备解码能力）");
+        }
+    };
 
     private void startVideoInner() {        releaseMediaPlayer();
         HvrPlayback.prepared = false;
@@ -746,9 +859,10 @@ public final class HvrVrActivity extends Activity implements SurfaceHolder.Callb
             if (uri != null) {
                 player.setDataSource(this, uri);
             } else {
-                // 页面播的是 HLS(m3u8)，代理地址没有 .m3u8 后缀，MediaPlayer 认不出来
-                // （what=1），所以优先播本地化后的播放列表。
-                player.setDataSource(localizedSource != null ? localizedSource : url);
+                // HLS 走本地中转地址（带 .m3u8，系统 HLS 引擎才认），其它地址直连。
+                final String source = playSource != null ? playSource : url;
+                player.setDataSource(source);
+                Log.i(TAG, "播放地址 " + source);
             }
             if (inputSurface != null) player.setSurface(inputSurface);
             player.setLooping(false);
@@ -758,6 +872,7 @@ public final class HvrVrActivity extends Activity implements SurfaceHolder.Callb
                 CastNative.nativeSetSourceSize(w, h);
             });
             player.setOnPreparedListener(mp -> {
+                uiHandler.removeCallbacks(prepareTimeout);
                 Log.i(TAG, "视频准备完成 " + mp.getVideoWidth() + "x" + mp.getVideoHeight());
                 CastNative.nativeSetSourceSize(mp.getVideoWidth(), mp.getVideoHeight());
                 mp.start();
@@ -774,22 +889,22 @@ public final class HvrVrActivity extends Activity implements SurfaceHolder.Callb
                 HvrPlayback.playing = false;
                 HvrPlayback.positionMs = HvrPlayback.durationMs;
                 showStatus("播放结束");
+                if (autoHandoff) {
+                    // 首页推荐流/短剧播完自动回到原版界面，方便继续浏览。
+                    autoHandoff = false;
+                    uiHandler.postDelayed(this::enterUiMode, 1200);
+                }
             });
             player.setOnErrorListener((mp, what, extra) -> {
                 Log.e(TAG, "MediaPlayer 错误 what=" + what + " extra=" + extra);
                 final String detail = "视频播放失败（what=" + what + " extra=" + extra + "）";
-                runOnUiThread(() -> showStatus(detail));
-                if (autoHandoff) {
-                    // 自动交接的地址播不了（多为代理取流失败）：退回界面，别停在黑屏。
-                    autoHandoff = false;
-                    Log.w(TAG, "自动交接播放失败，退回原版界面: " + videoUrl);
-                    uiHandler.postDelayed(this::enterUiMode, 2500);
-                }
+                runOnUiThread(() -> onPlaybackFailed(detail));
                 return true;
             });
             player.prepareAsync();
             mediaPlayer = player;
             uiHandler.post(mediaPoller);
+            uiHandler.postDelayed(prepareTimeout, 9000);
         } catch (Throwable t) {
             Log.e(TAG, "打开视频失败", t);
             showStatus("打开视频失败: " + t.getMessage());
@@ -1000,6 +1115,7 @@ public final class HvrVrActivity extends Activity implements SurfaceHolder.Callb
 
     private void releaseMediaPlayer() {
         uiHandler.removeCallbacks(mediaPoller);
+        uiHandler.removeCallbacks(prepareTimeout);
         final MediaPlayer p = mediaPlayer;
         mediaPlayer = null;
         if (p == null) return;
@@ -1018,10 +1134,12 @@ public final class HvrVrActivity extends Activity implements SurfaceHolder.Callb
             nativeStopping = true;
             Log.i(TAG, "停止 OpenXR 渲染");
             releaseMediaPlayer();
+            stopHlsRelay();
             CastNative.nativeStop();
             nativeStarted = false;
         } else {
             releaseMediaPlayer();
+            stopHlsRelay();
         }
     }
 
