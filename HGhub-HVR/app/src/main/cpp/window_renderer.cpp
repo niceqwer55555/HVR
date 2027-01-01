@@ -735,8 +735,8 @@ void WindowRenderer::drawRays(const Mat4& viewProj,
         glBindBuffer(GL_ARRAY_BUFFER, lineVbo_);
         glBufferSubData(GL_ARRAY_BUFFER, 0, lineCount * 6 * sizeof(float), lineVertices);
         if (anyStale) {
-            // 休眠沿用姿态：画暗一点，提示手柄当前没在实时上报
-            glUniform4f(uColor_, 0.16f, 0.34f, 0.46f, 1.0f);
+            // 降级射线（休眠沿用 / 头部合成）：用亮橙色区分，保证在深色窗口上也能看清
+            glUniform4f(uColor_, 1.0f, 0.62f, 0.18f, 1.0f);
         } else {
             glUniform4f(uColor_, 0.25f, 0.72f, 1.0f, 1.0f);
         }
