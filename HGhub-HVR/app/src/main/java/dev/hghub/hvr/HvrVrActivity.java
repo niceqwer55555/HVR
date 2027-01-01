@@ -73,82 +73,75 @@ public final class HvrVrActivity extends Activity implements SurfaceHolder.Callb
     private static final float UI_SCALE = (float) SMALL_W / (float) WEB_W;
 
     /**
-     * VR 大屏适配：WebView 里的 &lt;video&gt; 用的是独立视频层，View.draw() 截不到，
-     * 上传给 OpenXR 的纹理里就是一块黑色，首页「为你推荐」自动播放看起来像没内容。
-     * 这里在 VR 内隐藏 &lt;video&gt;、把封面背景层还原成清晰封面；同时监听页面视频，
-     * 一旦首页推荐流真的播起来，就把真正可播的地址（本地代理 /hpp/ 地址）交给原生
-     * OES 播放器接管，VR 里才有画面。
+     * VR 大屏适配：WebView 里的 &lt;video&gt; 是独立视频层，View.draw() 拿不到画面，
+     * 上传给 OpenXR 的纹理里只有静态封面。这里把正在播放的视频逐帧画进一个
+     * &lt;canvas&gt; 镜像（canvas 属于普通 DOM，能被 draw 到），并通知宿主提高取帧频率，
+     * VR 里就是会动的画面。
      */
-    private static final String VR_ADAPT_JS =
-            "(function(){if(window.__hvrAdapt)return;window.__hvrAdapt=1;"
-                    + "var s=document.createElement('style');s.id='hvr-adapt';"
-                    + "s.textContent='video{visibility:hidden!important}"
-                    + "[class*=\"blur-3xl\"]{filter:blur(10px) brightness(1.2)!important;"
-                    + "transform:none!important;opacity:1!important}';"
-                    + "document.head.appendChild(s);"
-                    // 页面用 blob(MSE) 播视频，原生播不了，所以要记下 media.prepare 返回的
-                    // 代理播放地址（http://127.0.0.1:<port>/hpp/<session>/<n>）。
-                    + "var mediaUrl='',manualAt=0,handed=false;"
-                    + "window.__hvrLog=function(m){try{"
-                    + "window.__TAURI_INTERNALS__.invoke('debug_log',{msg:'[HVR] '+m})}catch(e){}};"
-                    + "function pick(v){var out=[];(function walk(x,d){"
-                    + "if(!x||d>4)return;"
-                    + "if(typeof x==='string'){if(x.indexOf('/hpp/')>0)out.push(x);return;}"
-                    + "if(Object.prototype.toString.call(x)==='[object Array]'){"
-                    + "for(var i=0;i<x.length;i++)walk(x[i],d+1);return;}"
-                    + "if(typeof x==='object'){for(var k in x)"
-                    + "if(Object.prototype.hasOwnProperty.call(x,k))walk(x[k],d+1);}})(v,0);return out;}"
-                    + "var br=window.HGhubHVRBridge;"
-                    + "if(br&&!br.__hvrWrapped){br.__hvrWrapped=1;var orig=br.play;"
-                    + "br.play=function(){manualAt=Date.now();return orig.apply(br,arguments);};}"
-                    + "var ti=window.__TAURI_INTERNALS__;"
-                    + "if(ti&&ti.invoke&&!ti.__hvrWrapped){var oi=ti.invoke;ti.__hvrWrapped=1;"
-                    + "ti.invoke=function(cmd,args){var r=oi(cmd,args);try{"
-                    + "if(cmd==='hpp_manage'&&args&&/^(media|live)\\.prepare$/.test(args.action||'')){"
-                    + "r.then(function(res){var u=pick(res);if(u.length)mediaUrl=u[0];});"
-                    + "}}catch(e){}return r;};}"
-                    // 兜底：直接抓响应地址。页面用 HLS(MSE) 播放，视频本身是 blob，
-                    // 原生只能播得到 m3u8 播放列表（MediaPlayer 支持 HLS）或整段视频。
-                    + "var playlist='',at=0;"
-                    + "var of=window.fetch;"
-                    + "if(of&&!window.__hvrFetch){window.__hvrFetch=1;"
-                    + "window.fetch=function(u){var p=of.apply(this,arguments);try{"
-                    + "p.then(function(r){var ct=(r.headers&&r.headers.get('content-type'))||'';"
-                    + "var ru=r.url||'';if(ru.indexOf('/hpp/')<0)return;"
-                    + "if(/mpegurl/i.test(ct)){playlist=ru;at=Date.now();window.__hvrPlaylist=ru;}"
-                    + "else if(ct.indexOf('video/')===0&&ct.indexOf('mp2t')<0)"
-                    + "{mediaUrl=ru;window.__hvrMedia=ru;}});"
-                    + "}catch(e){}return p;};}"
-                    // hls.js 多数用 XHR 取流，这里也挂上，才能抓到 m3u8/整段视频地址。
-                    + "function note(ct,ru){if(!ru||ru.indexOf('/hpp/')<0)return;"
-                    + "if(/mpegurl/i.test(ct)){playlist=ru;at=Date.now();window.__hvrPlaylist=ru;"
-                    + "if(window.__hvrLog)window.__hvrLog('录制到播放列表 '+ru);}"
-                    + "else if(ct.indexOf('video/')===0&&ct.indexOf('mp2t')<0)"
-                    + "{mediaUrl=ru;window.__hvrMedia=ru;}}"
-                    + "var XO=XMLHttpRequest.prototype.open;"
-                    + "if(!window.__hvrXhr){window.__hvrXhr=1;"
-                    + "XMLHttpRequest.prototype.open=function(){"
-                    + "var self=this;self.addEventListener('load',function(){try{"
-                    + "note(self.getResponseHeader('content-type')||'',self.responseURL||'');"
-                    + "}catch(e){}});return XO.apply(self,arguments);};}"
-                    + "setInterval(function(){"
-                    + "if(handed)return;"
-                    + "if(!window.HGhubHVRBridge)return;"
-                    + "if(Date.now()-manualAt<2500)return;"
-                    + "var vs=document.querySelectorAll('video'),url='';"
-                    + "for(var i=0;i<vs.length;i++){var v=vs[i];"
-                    + "if(v.readyState<2||v.paused||v.currentTime<0.2)continue;"
-                    + "var r=v.getBoundingClientRect();"
-                    + "if(r.width*r.height<innerWidth*innerHeight*0.4)continue;"
-                    + "var src=v.currentSrc||v.src||'';"
-                    + "url=src.indexOf('http')===0?src:mediaUrl;break;}"
-                    + "if(Date.now()-at<30000&&playlist)url=playlist;"
-                    + "if(!url)return;"
-                    + "handed=true;"
-                    + "if(window.__hvrLog)window.__hvrLog('首页视频交给原生播放 '+url);"
-                    + "var t=(document.title||'').replace('HGhub · ','');"
-                    + "try{window.HGhubHVRBridge.autoPlay(url,t||'HGhub')}catch(e){}"
-                    + "},1000);})()";
+    private static final String VR_ADAPT_JS = """
+            (function(){
+              if(window.__hvrAdapt)return;window.__hvrAdapt=1;
+              var s=document.createElement('style');s.id='hvr-adapt';
+              s.textContent='video{visibility:hidden!important}';
+              document.head.appendChild(s);
+              var br=window.HGhubHVRBridge,canvas=null,video=null,last=0,live=false;
+              function stopMirror(){
+                if(canvas){canvas.remove();canvas=null;}
+                video=null;
+                if(live&&br){live=false;try{br.live(false)}catch(e){}}
+              }
+              function tick(){
+                if(!canvas||!video)return;
+                var t=performance.now();
+                if(t-last<40){requestAnimationFrame(tick);return;}
+                last=t;
+                var r=video.getBoundingClientRect();
+                if(r.width<40||r.height<40){requestAnimationFrame(tick);return;}
+                canvas.style.left=r.left+'px';canvas.style.top=r.top+'px';
+                canvas.style.width=r.width+'px';canvas.style.height=r.height+'px';
+                var w=Math.min(1280,Math.round(r.width));
+                var h=Math.max(1,Math.round(w*r.height/Math.max(1,r.width)));
+                if(canvas.width!==w||canvas.height!==h){canvas.width=w;canvas.height=h;}
+                var vw=video.videoWidth||0,vh=video.videoHeight||0;
+                if(vw&&vh){
+                  var ctx=canvas.getContext('2d');
+                  var k=Math.max(w/vw,h/vh),dw=vw*k,dh=vh*k;
+                  try{ctx.drawImage(video,(w-dw)/2,(h-dh)/2,dw,dh);}catch(e){window.__hvrDrawErr=e.message;}
+                }
+                requestAnimationFrame(tick);
+              }
+              function startMirror(v){
+                video=v;
+                canvas=document.createElement('canvas');
+                canvas.id='hvr-mirror';
+                canvas.style.cssText='position:fixed;left:0;top:0;pointer-events:none;z-index:1;background:#000';
+                document.body.appendChild(canvas);
+                if(!live&&br){live=true;try{br.live(true)}catch(e){}}
+                requestAnimationFrame(tick);
+              }
+              setInterval(function(){
+                var vs=document.querySelectorAll('video'),picked=null,big=null,bigA=0;
+                for(var i=0;i<vs.length;i++){
+                  var v=vs[i];
+                  var r=v.getBoundingClientRect();
+                  var a=r.width*r.height;
+                  if(a>bigA){bigA=a;big=v;}
+                  if(v.paused||v.readyState<2)continue;
+                  if(a<innerWidth*innerHeight*0.3)continue;
+                  picked=v;break;
+                }
+                // 首页推荐流有时会停在首帧（暂停态），VR 里就是一张静态图：主动拉起播放。
+                if(!picked&&big&&bigA>innerWidth*innerHeight*0.3&&big.paused){
+                  try{big.muted=false;var pr=big.play();if(pr&&pr.catch)pr.catch(function(){});}catch(e){}
+                }
+                if(!picked){if(canvas)stopMirror();return;}
+                if(picked!==video){if(canvas)stopMirror();startMirror(picked);}
+              },1000);
+              window.__hvrMirror=function(){
+                return {has:!!canvas,w:canvas?canvas.width:0,err:window.__hvrDrawErr||''};
+              };
+            })()
+            """;
 
     /** 当前由 VR 界面模式（原版 WebView 虚拟大屏）显示，VrHud 用。 */
     static volatile boolean uiModeActive = true;
@@ -175,6 +168,8 @@ public final class HvrVrActivity extends Activity implements SurfaceHolder.Callb
     private int uiBitmapH;
     private int appliedRotateQ = -1;
     private volatile boolean uiDirty = true;
+    /** 页面里有视频在播（画到 canvas 镜像）：UI 帧需要连续刷新，否则 VR 里只有静态一帧。 */
+    private volatile boolean liveUi;
     private long uiHotUntil = 0L;
     private long lastUiFrameAt = 0L;
     private final Handler uiHandler = new Handler(Looper.getMainLooper());
@@ -371,7 +366,14 @@ public final class HvrVrActivity extends Activity implements SurfaceHolder.Callb
         if (nativeStarted && uiMode) {
             final long now = SystemClock.uptimeMillis();
             final boolean hot = now < uiHotUntil;
-            if (uiDirty || hot) {
+            if (liveUi) {
+                // 页面有视频在播（画到 canvas 镜像里）：按 ~18fps 连续取帧，VR 里才是动态画面。
+                if (now - lastUiFrameAt >= 55) {
+                    renderUiFrame();
+                    lastUiFrameAt = now;
+                    uiDirty = false;
+                }
+            } else if (uiDirty || hot) {
                 if (uiDirty || now - lastUiFrameAt >= 120) {
                     renderUiFrame();
                     lastUiFrameAt = now;
@@ -382,7 +384,7 @@ public final class HvrVrActivity extends Activity implements SurfaceHolder.Callb
                 lastUiFrameAt = now;
             }
         }
-        uiHandler.postDelayed(this::tickUi, uiMode ? 80 : 400);
+        uiHandler.postDelayed(this::tickUi, liveUi ? 40 : (uiMode ? 80 : 400));
     }
 
     private void ensureUiTarget(int rotateQ) {
@@ -1060,6 +1062,16 @@ public final class HvrVrActivity extends Activity implements SurfaceHolder.Callb
         @JavascriptInterface
         public void play(String url, String title, int stereoMode) {
             runOnUiThread(() -> playFromBridge(url, title == null ? "" : title, stereoMode));
+        }
+
+        /** 页面视频镜像开关：开启后 UI 帧按 ~18fps 连续刷新。 */
+        @JavascriptInterface
+        public void live(boolean on) {
+            runOnUiThread(() -> {
+                if (liveUi != on) Log.i(TAG, "页面视频镜像 " + (on ? "开启（连续取帧）" : "关闭"));
+                liveUi = on;
+                markUiHot(on ? 4000 : 800);
+            });
         }
 
         /** 页面首页推荐流自动播放交接：原生播放失败时自动退回界面，用户不会卡在黑屏。 */

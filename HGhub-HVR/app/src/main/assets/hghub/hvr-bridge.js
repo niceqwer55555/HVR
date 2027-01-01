@@ -78,6 +78,8 @@
       stereoMode ?? JSON.parse(native.getState()).stereoMode),
     // 页面自动播放（首页推荐流）交接给原生播放器：失败时宿主会自动退回界面。
     autoPlay: (url, title) => native.autoPlay(url, title || ''),
+    // 页面有视频在播（canvas 镜像）：让宿主提高取帧频率，VR 里才是动态画面。
+    live: (on) => native.live(!!on),
     setStereoMode: (mode) => native.setStereoMode(mode),
     setControlMode: (mode) => native.setControlMode(mode),
     recenter: () => native.recenter(),
