@@ -50,6 +50,7 @@ struct PointerRay {
     bool valid = false;
     bool visible = false;  // 手柄在线（aim 姿态可用）即常显
     bool stale = false;    // 手柄休眠时沿用上一帧姿态，绘制时变暗以区分
+    bool synthetic = false;  // 连历史姿态都没有时，按头部朝向合成的提示射线
     // 绘制起点：3DoF 手柄的射线起点在眼睛处，画出来会缩成一个点，
     // 因此绘制时改用头前下方的"手部"位置（命中判定仍用 origin）。
     XrVector3f drawOrigin{0.0f, 0.0f, 0.0f};

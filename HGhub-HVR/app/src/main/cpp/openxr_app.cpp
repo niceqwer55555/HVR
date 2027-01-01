@@ -1122,19 +1122,45 @@ void OpenXrApp::handleInput(const XrFrameState& frameState) {
         poseState.next = nullptr;
         xrGetActionStatePose(session_, &getInfo, &poseState);
 
+        // 诊断：每 2 秒打一次 aim 姿态状态，区分"运行时不活跃"与"定位无效"
+        static XrTime lastAimLog = 0;
+        const bool aimLog = now - lastAimLog > 2000000000LL;
+        if (aimLog) {
+            lastAimLog = now;
+            __android_log_print(ANDROID_LOG_INFO, "HvrCastXr", "aim[%d] isActive=%d", hand,
+                                poseState.isActive == XR_TRUE ? 1 : 0);
+        }
+
         rays_[hand].valid = false;
         rays_[hand].visible = false;
         rays_[hand].stale = false;
+        rays_[hand].synthetic = false;
         rays_[hand].useDrawOrigin = false;
-        // 手柄休眠时运行时会把 aim 姿态报成不活跃，此时不立刻抹掉射线：保留最近 20 s 内
-        // 的上一帧姿态并变暗常显，避免"手柄还在手上、射线却消失了"。
+        // 手柄休眠 / 丢追踪时仍给一束可见光标：优先沿用最近 20 s 的姿态（变暗），
+        // 没有历史姿态就沿头部朝向前下方合成一支（也变暗），保证"手柄在线就有射线"。
         const auto keepLastPose = [&]() {
             if (rayLastSeenTime_[hand] != 0 && now - rayLastSeenTime_[hand] < 20000000000LL) {
                 rays_[hand].valid = true;
                 rays_[hand].visible = true;
                 rays_[hand].stale = true;
                 rays_[hand].useDrawOrigin = true;
+                return;
             }
+            if (!headRay_.valid) return;
+            const XrVector3f handOffset{0.13f, -0.17f, -0.40f};
+            XrVector3f handPos;
+            xrRotateVector(headOrientation_, handOffset, &handPos);
+            rays_[hand].origin.x = headRay_.origin.x + handPos.x;
+            rays_[hand].origin.y = headRay_.origin.y + handPos.y;
+            rays_[hand].origin.z = headRay_.origin.z + handPos.z;
+            rays_[hand].drawOrigin = rays_[hand].origin;
+            xrRotateVector(headOrientation_, XrVector3f{0.0f, 0.0f, -1.0f},
+                           &rays_[hand].direction);
+            rays_[hand].valid = true;
+            rays_[hand].visible = true;
+            rays_[hand].stale = true;
+            rays_[hand].synthetic = true;
+            rays_[hand].useDrawOrigin = true;
         };
         if (poseState.isActive != XR_TRUE) {
             keepLastPose();
@@ -1149,6 +1175,15 @@ void OpenXrApp::handleInput(const XrFrameState& frameState) {
         }
         const bool posValid = (location.locationFlags & XR_SPACE_LOCATION_POSITION_VALID_BIT) != 0;
         const bool oriValid = (location.locationFlags & XR_SPACE_LOCATION_ORIENTATION_VALID_BIT) != 0;
+        if (aimLog) {
+            __android_log_print(ANDROID_LOG_INFO, "HvrCastXr",
+                                "aim[%d] flags=0x%x pos=(%.3f,%.3f,%.3f) rot=(%.3f,%.3f,%.3f,%.3f)",
+                                hand, static_cast<unsigned>(location.locationFlags),
+                                location.pose.position.x, location.pose.position.y,
+                                location.pose.position.z, location.pose.orientation.x,
+                                location.pose.orientation.y, location.pose.orientation.z,
+                                location.pose.orientation.w);
+        }
         // 3DoF 手柄只有 orientation（华为 Runtime 在 3dof 声明下不上报位置）：
         // 此时射线起点取头部位置，仅用朝向定射线方向。
         if (!oriValid) {
@@ -1206,13 +1241,15 @@ void OpenXrApp::handleInput(const XrFrameState& frameState) {
     static int lastRayState = -1;
     const int rayState = (rays_[0].valid ? 1 : 0) | (rays_[1].valid ? 2 : 0) |
                          (screenBarOpen_.load() ? 4 : 0) | (menuOpen_.load() ? 8 : 0) |
-                         (rays_[0].stale || rays_[1].stale ? 16 : 0);
+                         (rays_[0].stale || rays_[1].stale ? 16 : 0) |
+                         (rays_[0].synthetic || rays_[1].synthetic ? 32 : 0);
     if (rayState != lastRayState) {
         lastRayState = rayState;
         __android_log_print(ANDROID_LOG_INFO, "HvrCastXr",
-                            "射线状态：左手=%d 右手=%d 休眠沿用=%d 快捷条=%d 菜单=%d",
+                            "射线状态：左手=%d 右手=%d 休眠沿用=%d 头部合成=%d 快捷条=%d 菜单=%d",
                             rays_[0].valid ? 1 : 0, rays_[1].valid ? 1 : 0,
                             (rays_[0].stale || rays_[1].stale) ? 1 : 0,
+                            (rays_[0].synthetic || rays_[1].synthetic) ? 1 : 0,
                             screenBarOpen_.load() ? 1 : 0, menuOpen_.load() ? 1 : 0);
     }
 
@@ -1320,6 +1357,11 @@ void OpenXrApp::handleInput(const XrFrameState& frameState) {
     float hitU[2] = {0.0f, 0.0f};
     float hitV[2] = {0.0f, 0.0f};
     for (int hand = 0; hand < 2; ++hand) {
+        // 休眠沿用的合成射线只做视觉提示，不参与命中判定，避免"注视即点击"
+        if (rays_[hand].stale) {
+            rayHit_[hand] = false;
+            continue;
+        }
         rayHit_[hand] = hitTest(rays_[hand], layout, &hitU[hand], &hitV[hand], &hitPoints_[hand]);
     }
 
