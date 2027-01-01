@@ -1,0 +1,59 @@
+plugins {
+    id 'com.android.application'
+}
+
+android {
+    namespace 'dev.pulsar.home.huawei'
+    compileSdk 34
+
+    defaultConfig {
+        applicationId 'dev.pulsar.home.huawei'
+        minSdk 29
+        targetSdk 34
+        versionCode 9
+        versionName '0.1.8-huawei'
+
+        ndk {
+            // 华为 VR SDK 3.5 官方 Demo 与真机运行时以 armeabi-v7a 为生产 ABI，
+            // arm64-v8a 用于 64 位设备/模拟器验证。
+            abiFilters 'armeabi-v7a', 'arm64-v8a'
+        }
+
+        externalNativeBuild {
+            cmake {
+                cppFlags '-std=c++17'
+                arguments '-DANDROID_STL=c++_shared'
+            }
+        }
+    }
+
+    externalNativeBuild {
+        cmake {
+            path 'src/main/cpp/CMakeLists.txt'
+            version '3.22.1'
+        }
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+
+    packagingOptions {
+        jniLibs {
+            useLegacyPackaging true
+        }
+    }
+}
+
+dependencies {
+    // HUAWEI VR SDK 3.5 For OpenXR 的 Java 侧依赖（来自 SDK 压缩包，不随仓库分发）：
+    //   libs/hvrbridge.jar  —— com.huawei.hvr.LibUpdateClient（本工程通过反射调用，缺少也能编译）
+    implementation fileTree(dir: 'libs', include: ['*.jar', '*.aar'])
+}

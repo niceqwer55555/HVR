@@ -1,0 +1,23 @@
+# 构建产物
+build/
+.gradle/
+.cxx/
+.externalNativeBuild/
+local.properties
+*.apk
+*.aab
+*.ap_
+*.iml
+.idea/
+
+# 调试数据（日志/截图/中间文件，体积大，不入库）
+.workbuddy/*
+!.workbuddy/memory/
+!.workbuddy/memory/*.md
+.screenshots/
+*.log
+diag*.log
+
+# 系统文件
+.DS_Store
+Thumbs.db

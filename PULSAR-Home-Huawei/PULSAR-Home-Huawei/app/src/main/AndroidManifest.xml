@@ -1,0 +1,107 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <uses-sdk android:minSdkVersion="29" android:targetSdkVersion="34" />
+
+    <uses-feature android:glEsVersion="0x00030002" android:required="true" />
+
+    <!-- 局域网投屏接收 -->
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
+    <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
+    <!-- 前台服务：MediaProjection 采集 / 常驻渲染 -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- 华为 VR 框架要求的权限（HUAWEI VR SDK 3.5 For OpenXR 文档） -->
+    <uses-permission android:name="org.khronos.openxr.permission.OPENXR" />
+    <uses-permission android:name="org.khronos.openxr.permission.OPENXR_SYSTEM" />
+    <uses-permission android:name="com.huawei.android.permission.VR" />
+    <uses-permission android:name="com.huawei.vrhandle.permission.DEVICE_MANAGER" />
+
+    <!-- Android 11+ 需要声明才能与华为 VR 服务/手柄服务交互 -->
+    <queries>
+        <package android:name="com.huawei.vrhandle" />
+        <package android:name="com.huawei.hvrsdkserverapp" />
+        <intent>
+            <action android:name="com.huawei.vrhandle.service.vrdeviceservice" />
+        </intent>
+    </queries>
+
+    <application
+        android:allowBackup="false"
+        android:icon="@drawable/ic_launcher"
+        android:label="@string/app_name"
+        android:theme="@android:style/Theme.Material.Light.NoActionBar"
+        android:usesCleartextTraffic="true">
+
+        <!-- 华为 VR 应用必须声明 -->
+        <meta-data
+            android:name="com.huawei.android.vr.application.mode"
+            android:value="vr_only" />
+        <meta-data
+            android:name="com.huawei.android.vr.application.type"
+            android:value="video" />
+        <!-- 3dof|6dof 为华为官方写法：单 APK 同时支持 3DoF 与 6DoF 手柄。 -->
+        <meta-data
+            android:name="com.huawei.vr.application.freeDegree"
+            android:value="3dof|6dof" />
+        <meta-data
+            android:name="android.max_aspect"
+            android:value="2.1" />
+
+        <!-- 2D 控制台：投屏授权、大屏/立体/操控设置、自检。
+             从 Glass Home（华为 VR 桌面）经 vr action 进入时直接转发到 VrActivity。 -->
+        <activity
+            android:name=".MainActivity"
+            android:exported="true"
+            android:launchMode="singleTask"
+            android:screenOrientation="landscape"
+            android:theme="@android:style/Theme.Black.NoTitleBar.Fullscreen">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="com.huawei.android.vr.action.MAIN" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+        </activity>
+
+        <!-- VR 投屏渲染 Activity：OpenXR 空间大屏 + 投屏纹理 + 手柄/注视操控 -->
+        <activity
+            android:name=".VrActivity"
+            android:configChanges="density|keyboard|keyboardHidden|navigation|orientation|screenLayout|screenSize|uiMode"
+            android:exported="false"
+            android:launchMode="singleTask"
+            android:screenOrientation="landscape"
+            android:theme="@android:style/Theme.Black.NoTitleBar.Fullscreen" />
+
+        <!-- 投屏帧源服务：本机 MediaProjection 或局域网 H.264 接收 -->
+        <service
+            android:name=".CastService"
+            android:exported="false"
+            android:foregroundServiceType="mediaProjection|specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Capture or receive a phone/desktop screen stream and render it on the Huawei VR headset spatial display" />
+        </service>
+
+        <!-- 无障碍手势服务：把 VR 手柄射线点击/滑动注入为系统触摸，操作被投屏的应用 -->
+        <service
+            android:name=".VrAccessibilityService"
+            android:exported="true"
+            android:label="PULSAR Home 射线手势"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.accessibilityservice"
+                android:resource="@xml/accessibility_service_config" />
+        </service>
+    </application>
+</manifest>

@@ -1,0 +1,60 @@
+plugins {
+    id 'com.android.application'
+}
+
+android {
+    namespace 'dev.hghub.hvr'
+    compileSdk 34
+
+    defaultConfig {
+        applicationId 'dev.hghub.hvr'
+        minSdk 29
+        targetSdk 34
+        versionCode 14
+        versionName '0.1.16'
+
+        ndk {
+            // 华为 VR SDK 3.5 官方 Demo 与真机运行时以 armeabi-v7a 为生产 ABI，
+            // arm64-v8a 用于 64 位设备/模拟器验证。
+            abiFilters 'armeabi-v7a' // 官方 Demo/ALVR 均为 32 位：华为 VR 框架服务端(hvrsdkserverapp)是 32 位，64 位应用会 Init remote env failed 被框架回收
+        }
+
+        externalNativeBuild {
+            cmake {
+                cppFlags '-std=c++17'
+                arguments '-DANDROID_STL=c++_shared'
+            }
+        }
+    }
+
+    externalNativeBuild {
+        cmake {
+            path 'src/main/cpp/CMakeLists.txt'
+            version '3.22.1'
+        }
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+
+    packagingOptions {
+        jniLibs {
+            useLegacyPackaging true
+        }
+    }
+}
+
+dependencies {
+    // HUAWEI VR SDK 3.5 For OpenXR 的 Java 侧依赖（来自 SDK 压缩包，不随仓库分发）：
+    //   libs/hvrbridge.jar  —— com.huawei.hvr.LibUpdateClient（本工程通过反射调用，缺少也能编译）
+    //   libs/hvrprompt.aar  —— 官方 2D 连接提示页（合并后 manifest 会出现 com.huawei.vrlab.HVRModeActivity）
+    implementation fileTree(dir: 'libs', include: ['*.jar', '*.aar'])
+}
