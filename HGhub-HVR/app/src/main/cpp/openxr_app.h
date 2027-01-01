@@ -231,6 +231,10 @@ private:
     XrSpace aimSpace_[2] = {XR_NULL_HANDLE, XR_NULL_HANDLE};
 
     PointerRay rays_[2];
+    // 3DoF 手柄的瞄准零点（手柄相对头显的姿态）：射线方向按相对转动计算，
+    // 回中（短按主页键）时重新对零点，光标回到屏幕中央。
+    XrQuaternionf aimCalib_[2] = {{0.0f, 0.0f, 0.0f, 1.0f}, {0.0f, 0.0f, 0.0f, 1.0f}};
+    bool aimCalibValid_[2] = {false, false};
     // 手柄最近一次上报 aim 姿态的时间（纳秒）；休眠/短时丢追踪时用它保留射线常显
     XrTime rayLastSeenTime_[2] = {0, 0};
     bool rayHit_[2] = {false, false};

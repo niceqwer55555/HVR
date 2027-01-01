@@ -70,6 +70,20 @@ public final class HvrVrActivity extends Activity implements SurfaceHolder.Callb
     private static final int SMALL_H = 720;
     private static final float UI_SCALE = (float) SMALL_W / (float) WEB_W;
 
+    /**
+     * VR 大屏适配：WebView 里的 <video> 用的是独立视频层，View.draw() 截不到，
+     * 上传给 OpenXR 的纹理里就是一块黑色，首页「为你推荐」自动播放看起来像没内容。
+     * 这里在 VR 内隐藏 <video>、把封面背景层还原成清晰封面，用户点「观看完整作品」
+     * 时再走原生 OES 视频播放（uiMode=false），VR 里就能正常看到画面。
+     */
+    private static final String VR_ADAPT_JS =
+            "(function(){if(window.__hvrAdapt)return;window.__hvrAdapt=1;"
+                    + "var s=document.createElement('style');s.id='hvr-adapt';"
+                    + "s.textContent='video{visibility:hidden!important}"
+                    + "[class*=\"blur-3xl\"]{filter:blur(10px) brightness(1.2)!important;"
+                    + "transform:none!important;opacity:1!important}';"
+                    + "document.head.appendChild(s);})()";
+
     /** 当前由 VR 界面模式（原版 WebView 虚拟大屏）显示，VrHud 用。 */
     static volatile boolean uiModeActive = true;
 
@@ -202,6 +216,8 @@ public final class HvrVrActivity extends Activity implements SurfaceHolder.Callb
     @SuppressLint("SetJavaScriptEnabled")
     private WebView buildWebView() {
         final WebView view = new WebView(this);
+        // 开启 WebView 远程调试（chrome://inspect / DevTools 协议），便于排查插件页面问题。
+        WebView.setWebContentsDebuggingEnabled(true);
         final WebSettings s = view.getSettings();
         s.setJavaScriptEnabled(true);
         s.setDomStorageEnabled(true);
@@ -246,6 +262,7 @@ public final class HvrVrActivity extends Activity implements SurfaceHolder.Callb
 
             @Override
             public void onPageFinished(WebView v, String url) {
+                v.evaluateJavascript(VR_ADAPT_JS, null);
                 markUiHot(2500);
             }
         });

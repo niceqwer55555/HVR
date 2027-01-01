@@ -69,10 +69,20 @@ public final class HppNative {
 
     /** 分发一条 hpp_manage 动作；返回 {"ok":true,"value":...} 或 {"ok":false,"error":{...}}。 */
     public static String dispatch(String action, String paramsJson) {
-        if (!ready) return errorResult(lastError);
+        if (!ready) {
+            Log.w(TAG, "dispatch " + action + " 未就绪: " + lastError);
+            return errorResult(lastError);
+        }
+        final long start = System.currentTimeMillis();
         try {
             final String result = nativeDispatch(action == null ? "" : action,
                     paramsJson == null || paramsJson.isEmpty() ? "{}" : paramsJson);
+            // 诊断：记录动作、耗时与结果预览，用于定位"插件没内容"。
+            final String preview = result == null
+                    ? "null"
+                    : (result.length() > 200 ? result.substring(0, 200) + "…" : result);
+            Log.i(TAG, "dispatch " + action + " " + (System.currentTimeMillis() - start) + "ms "
+                    + preview);
             return result == null ? errorResult("插件运行时未返回结果") : result;
         } catch (Throwable t) {
             Log.e(TAG, "dispatch " + action + " 失败", t);

@@ -69,6 +69,8 @@ public final class HGhubActivity extends Activity {
 
         final FrameLayout root = new FrameLayout(this);
         webView = new WebView(this);
+        // 开启 WebView 远程调试，便于排查插件页面问题。
+        WebView.setWebContentsDebuggingEnabled(true);
         final WebSettings settings = webView.getSettings();
         settings.setJavaScriptEnabled(true);
         settings.setDomStorageEnabled(true);

@@ -26,6 +26,14 @@ constexpr const char* kHuawei3DofProfile = "/interaction_profiles/huawei/control
 std::string xrResultName(XrResult result) {
     return std::string("XrResult=") + std::to_string(static_cast<int>(result));
 }
+
+// 四元数乘法（a ∘ b：先 b 再 a），用于计算手柄相对头显/相对零点的转动。
+XrQuaternionf quatMul(const XrQuaternionf& a, const XrQuaternionf& b) {
+    return {a.w * b.x + a.x * b.w + a.y * b.z - a.z * b.y,
+            a.w * b.y - a.x * b.z + a.y * b.w + a.z * b.x,
+            a.w * b.z + a.x * b.y - a.y * b.x + a.z * b.w,
+            a.w * b.w - a.x * b.x - a.y * b.y - a.z * b.z};
+}
 }  // namespace
 
 const HudPlane OpenXrApp::kMenuPlane = kMenuPlaneDef;
@@ -1236,9 +1244,29 @@ void OpenXrApp::handleInput(const XrFrameState& frameState) {
             } else {
                 rays_[hand].origin = headRay_.origin;
             }
+        } else if (!posValid || (fabsf(location.pose.position.x) < 0.02f &&
+                                 fabsf(location.pose.position.y) < 0.02f &&
+                                 fabsf(location.pose.position.z) < 0.02f)) {
+            // 3DoF 手柄（上报位置恒为原点）：把手柄当前姿态记为零点，射线方向只随
+            // "手柄相对零点的转动"变化，并表达在头显坐标系里。这样屏幕跟随头显时，
+            // 转头不会把光标带离屏幕，短按主页键（回中）可重新对零点回屏幕中央。
+            const XrQuaternionf headInv{-headOrientation_.x, -headOrientation_.y,
+                                        -headOrientation_.z, headOrientation_.w};
+            const XrQuaternionf rel = quatMul(headInv, location.pose.orientation);
+            if (!aimCalibValid_[hand]) {
+                aimCalib_[hand] = rel;
+                aimCalibValid_[hand] = true;
+            }
+            const XrQuaternionf delta =
+                quatMul(rel, XrQuaternionf{-aimCalib_[hand].x, -aimCalib_[hand].y,
+                                           -aimCalib_[hand].z, aimCalib_[hand].w});
+            XrVector3f dirHead{};
+            xrRotateVector(delta, forward, &dirHead);
+            xrRotateVector(headOrientation_, dirHead, &rays_[hand].direction);
+            rays_[hand].origin = headRay_.valid ? headRay_.origin : XrVector3f{0.0f, 0.0f, 0.0f};
         } else {
             xrRotateVector(location.pose.orientation, forward, &rays_[hand].direction);
-            rays_[hand].origin = posValid ? location.pose.position : XrVector3f{0.0f, 0.0f, 0.0f};
+            rays_[hand].origin = location.pose.position;
         }
 
         // 绘制起点：手柄没有真实位置时（3DoF）起点与眼睛重合，画出来只有一个点，
@@ -1410,6 +1438,22 @@ void OpenXrApp::handleInput(const XrFrameState& frameState) {
         if (rayHit_[hand]) hitPoints_[hand] = headLocalToWorld(localHit);
     }
 
+    // 诊断：每 2 秒打一次命中情况（排查"射线点不到屏幕"）。
+    static XrTime lastHitLog = 0;
+    if (now - lastHitLog > 2'000'000'000LL) {
+        lastHitLog = now;
+        __android_log_print(ANDROID_LOG_INFO, kTag,
+                            "命中：右=%d(%.2f,%.2f) 窗口=%.2fm/%.2fm 头=(%.2f,%.2f,%.2f) "
+                            "头q=(%.3f,%.3f,%.3f,%.3f) 右原点=(%.2f,%.2f,%.2f) "
+                            "右方向=(%.3f,%.3f,%.3f)",
+                            rayHit_[1] ? 1 : 0, hitU[1], hitV[1], layout.distance, layout.width,
+                            headRay_.origin.x, headRay_.origin.y, headRay_.origin.z,
+                            headOrientation_.x, headOrientation_.y, headOrientation_.z,
+                            headOrientation_.w, rays_[1].origin.x, rays_[1].origin.y,
+                            rays_[1].origin.z, rays_[1].direction.x, rays_[1].direction.y,
+                            rays_[1].direction.z);
+    }
+
 
     // ---- 握持键：抓住窗口（转头方向拖动改变朝向/仰角，摇杆改变大小/距离）----
     for (int hand = 0; hand < 2; ++hand) {
@@ -1485,6 +1529,13 @@ void OpenXrApp::handleInput(const XrFrameState& frameState) {
     // ---- 扳机：投屏/影院内容的点击与拖动（与 PULSAR 触控板等效）----
     const bool pressed[2] = {trigger[0], trigger[1]};
     for (int hand = 0; hand < 2; ++hand) {
+        if (pressed[hand] != prevPressed_[hand]) {
+            // 诊断：扳机状态变化时记录是否命中窗口，用于排查"点不到屏幕"。
+            __android_log_print(ANDROID_LOG_INFO, kTag,
+                                "扳机 hand=%d 按下=%d 命中=%d u=%.3f v=%.3f 注视=%d 抓取=%d",
+                                hand, pressed[hand] ? 1 : 0, rayHit_[hand] ? 1 : 0, hitU[hand],
+                                hitV[hand], gazeMode ? 1 : 0, grabHand_);
+        }
         if (barActiveHand_ == hand) {
             // 该手的扳机用于快捷条，不再透传给画面。
             prevPressed_[hand] = pressed[hand];
@@ -1570,6 +1621,9 @@ void OpenXrApp::renderFrame(const XrFrameState& frameState) {
         const XrVector3f base{0.0f, 0.0f, -1.0f};
         xrRotateVector(views[0].pose.orientation, base, &forward);
         yaw_ = atan2f(-forward.x, -forward.z);
+        // 3DoF 手柄的瞄准零点也一起重置：回中后射线重新指向屏幕中央。
+        aimCalibValid_[0] = false;
+        aimCalibValid_[1] = false;
     }
 
     if (updateTextureCallback_) {
