@@ -637,8 +637,8 @@ public final class HvrVrActivity extends Activity implements SurfaceHolder.Callb
     }
 
     /**
-     * 音量键：VR 里没有系统音量条，这里自己把媒体音量改掉并打到日志，
-     * 同时刷新 VR 菜单（菜单「系统音量」一项会跟着变），让用户按键后能看到反馈。
+     * 音量键：VR 里调系统媒体音量会让华为 VR 弹出 2D 音量层（在眼镜里就是整屏黑一下），
+     * 所以这里只调应用内播放增益（与系统音量乘算），并打日志便于确认按键已生效。
      */
     @Override
     public boolean dispatchKeyEvent(KeyEvent event) {
@@ -646,27 +646,19 @@ public final class HvrVrActivity extends Activity implements SurfaceHolder.Callb
         if (key == KeyEvent.KEYCODE_VOLUME_UP || key == KeyEvent.KEYCODE_VOLUME_DOWN) {
             if (event.getAction() == KeyEvent.ACTION_DOWN
                     && (event.getRepeatCount() == 0 || event.getRepeatCount() % 4 == 0)) {
-                stepSystemVolume(key == KeyEvent.KEYCODE_VOLUME_UP ? 1 : -1);
+                stepVolume(key == KeyEvent.KEYCODE_VOLUME_UP ? 1 : -1);
             }
             return true;
         }
         return super.dispatchKeyEvent(event);
     }
 
-    private void stepSystemVolume(int delta) {
-        final AudioManager am = (AudioManager) getSystemService(AUDIO_SERVICE);
-        if (am == null) return;
-        final int max = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC);
-        final int cur = am.getStreamVolume(AudioManager.STREAM_MUSIC);
-        final int next = Math.max(0, Math.min(max, cur + delta));
-        try {
-            am.setStreamVolume(AudioManager.STREAM_MUSIC, next, 0);
-        } catch (Throwable t) {
-            Log.w(TAG, "设置媒体音量失败", t);
-            return;
-        }
-        Log.i(TAG, "音量键：媒体音量 " + cur + " → " + next + "/" + max);
-        VrHud.markMenuDirty();
+    private void stepVolume(int delta) {
+        final float cur = HvrPlayback.volume(this);
+        final float next = Math.max(0f, Math.min(1f, cur + delta * 0.1f));
+        HvrPlayback.setVolume(this, next);
+        Log.i(TAG, "音量键：播放音量 " + Math.round(cur * 100) + "% → "
+                + Math.round(next * 100) + "%");
     }
 
     void exitVr() {

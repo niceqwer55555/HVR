@@ -773,7 +773,7 @@ public final class VrHud {
             if (am != null) {
                 final int sysMax = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC);
                 final int sysCur = am.getStreamVolume(AudioManager.STREAM_MUSIC);
-                items.add(new MenuItem("系统音量", sysCur + "/" + sysMax + "（手机音量键调节）",
+                items.add(new MenuItem("系统音量", sysCur + "/" + sysMax + "（在手机设置里调）",
                         MenuItem.READONLY, () -> {}));
             }
             items.add(new MenuItem("内容与地址", "打开 ▶", MenuItem.BUTTON,
