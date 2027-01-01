@@ -7,6 +7,7 @@ import android.content.Intent;
 import android.content.pm.ActivityInfo;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
+import android.media.AudioManager;
 import android.media.MediaPlayer;
 import android.net.Uri;
 import android.os.Bundle;
@@ -15,6 +16,7 @@ import android.os.Looper;
 import android.os.SystemClock;
 import android.util.Log;
 import android.view.Gravity;
+import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.Surface;
 import android.view.SurfaceHolder;
@@ -137,6 +139,8 @@ public final class HvrVrActivity extends Activity implements SurfaceHolder.Callb
                 WindowManager.LayoutParams.FLAG_FULLSCREEN
                         | WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE);
+        // VR 里看不到系统音量条，音量键必须落在媒体流上，否则调的是铃声/通话音。
+        setVolumeControlStream(AudioManager.STREAM_MUSIC);
 
         final String uriText = getIntent() != null ? getIntent().getStringExtra(EXTRA_VIDEO_URI) : null;
         HvrPlayback.Request pending = null;
@@ -630,6 +634,39 @@ public final class HvrVrActivity extends Activity implements SurfaceHolder.Callb
             p.setVolume(volume, volume);
         } catch (Throwable ignored) {
         }
+    }
+
+    /**
+     * 音量键：VR 里没有系统音量条，这里自己把媒体音量改掉并打到日志，
+     * 同时刷新 VR 菜单（菜单「系统音量」一项会跟着变），让用户按键后能看到反馈。
+     */
+    @Override
+    public boolean dispatchKeyEvent(KeyEvent event) {
+        final int key = event.getKeyCode();
+        if (key == KeyEvent.KEYCODE_VOLUME_UP || key == KeyEvent.KEYCODE_VOLUME_DOWN) {
+            if (event.getAction() == KeyEvent.ACTION_DOWN
+                    && (event.getRepeatCount() == 0 || event.getRepeatCount() % 4 == 0)) {
+                stepSystemVolume(key == KeyEvent.KEYCODE_VOLUME_UP ? 1 : -1);
+            }
+            return true;
+        }
+        return super.dispatchKeyEvent(event);
+    }
+
+    private void stepSystemVolume(int delta) {
+        final AudioManager am = (AudioManager) getSystemService(AUDIO_SERVICE);
+        if (am == null) return;
+        final int max = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC);
+        final int cur = am.getStreamVolume(AudioManager.STREAM_MUSIC);
+        final int next = Math.max(0, Math.min(max, cur + delta));
+        try {
+            am.setStreamVolume(AudioManager.STREAM_MUSIC, next, 0);
+        } catch (Throwable t) {
+            Log.w(TAG, "设置媒体音量失败", t);
+            return;
+        }
+        Log.i(TAG, "音量键：媒体音量 " + cur + " → " + next + "/" + max);
+        VrHud.markMenuDirty();
     }
 
     void exitVr() {

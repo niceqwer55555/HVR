@@ -8,6 +8,7 @@ import android.graphics.Color;
 import android.graphics.Paint;
 import android.graphics.RectF;
 import android.graphics.Typeface;
+import android.media.AudioManager;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -768,6 +769,13 @@ public final class VrHud {
             items.add(new MenuItem("播放音量", MenuItem.SLIDER, HvrPlayback.volume(c), 0f, 1f,
                     v -> HvrPlayback.setVolume(c, v),
                     v -> String.format(Locale.ROOT, "%d%%", Math.round(v * 100))));
+            final AudioManager am = (AudioManager) c.getSystemService(Context.AUDIO_SERVICE);
+            if (am != null) {
+                final int sysMax = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC);
+                final int sysCur = am.getStreamVolume(AudioManager.STREAM_MUSIC);
+                items.add(new MenuItem("系统音量", sysCur + "/" + sysMax + "（手机音量键调节）",
+                        MenuItem.READONLY, () -> {}));
+            }
             items.add(new MenuItem("内容与地址", "打开 ▶", MenuItem.BUTTON,
                     () -> { INSTANCE.page = PAGE_CONTENT; INSTANCE.menuDirty = true; }));
             items.add(new MenuItem("回到原版界面", "界面模式", MenuItem.BUTTON,
