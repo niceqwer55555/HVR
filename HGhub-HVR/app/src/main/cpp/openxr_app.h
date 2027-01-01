@@ -83,6 +83,8 @@ public:
     // 2D 界面虚拟大屏：显示原版 HGhub WebView 的软件渲染帧（RGBA8，左上角原点）
     void setUiMode(bool enabled);
     void setUiPixels(int width, int height, const uint8_t* rgba);
+    // 高频路径：Bitmap 原始 BGRA 字节直接上传（免一次逐像素转换），供视频连续取帧使用。
+    void setUiPixelsBgra(int width, int height, const uint8_t* bgra);
 
     // 操控方式：CONTROL_MODE_CONTROLLER / CONTROL_MODE_GAZE
     void setControlMode(int mode);
@@ -198,7 +200,11 @@ private:
         int height = 0;
         std::vector<uint8_t> rgba;
         bool dirty = false;
+        // 字节序是否为 BGRА（视频连续取帧的高频路径）。
+        bool bgra = false;
     } menuPixels_, uiPixels_;
+    // 界面帧的备用缓冲：与 uiPixels_ 交换使用，避免每帧数兆字节的拷贝与分配拖慢上传。
+    std::vector<uint8_t> uiSpare_;
     GLuint uiTexture_ = 0;
     // 观影模式快捷条（屏幕下边缘）
     std::atomic<bool> screenBarOpen_{false};

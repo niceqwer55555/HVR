@@ -797,16 +797,52 @@ void WindowRenderer::updateHudTexture(GLuint& texture, int width, int height,
     if (width <= 0 || height <= 0 || rgba == nullptr) return;
     if (texture == 0) {
         glGenTextures(1, &texture);
+        hudTexSize_.erase(texture);
     }
     glActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_EXTERNAL_OES, 0);
     glBindTexture(GL_TEXTURE_2D, texture);
     glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
-    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, width, height, 0, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    auto it = hudTexSize_.find(texture);
+    if (it == hudTexSize_.end() || it->second.first != width || it->second.second != height) {
+        // 尺寸变化才重建纹理；之后每帧只做子区域更新，帧率提升明显。
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, width, height, 0, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        hudTexSize_[texture] = {width, height};
+    } else {
+        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, width, height, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
+    }
+    glBindTexture(GL_TEXTURE_2D, 0);
+}
+
+void WindowRenderer::updateUiTexture(GLuint& texture, int width, int height,
+                                    const uint8_t* bgra) {
+    // GLES 核心头文件不导出 GL_BGRA，用扩展里的等值常量（Android GPU 均支持 BGRA8888 上传）。
+    constexpr GLenum kGlBgra = 0x80E1;
+    if (width <= 0 || height <= 0 || bgra == nullptr) return;
+    if (texture == 0) {
+        glGenTextures(1, &texture);
+        hudTexSize_.erase(texture);
+    }
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_EXTERNAL_OES, 0);
+    glBindTexture(GL_TEXTURE_2D, texture);
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+    auto it = hudTexSize_.find(texture);
+    if (it == hudTexSize_.end() || it->second.first != width || it->second.second != height) {
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, width, height, 0, kGlBgra, GL_UNSIGNED_BYTE,
+                     bgra);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        hudTexSize_[texture] = {width, height};
+    } else {
+        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, width, height, kGlBgra, GL_UNSIGNED_BYTE, bgra);
+    }
     glBindTexture(GL_TEXTURE_2D, 0);
 }
 

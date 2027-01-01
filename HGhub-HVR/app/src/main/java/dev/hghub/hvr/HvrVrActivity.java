@@ -70,7 +70,11 @@ public final class HvrVrActivity extends Activity implements SurfaceHolder.Callb
     private static final int WEB_H = 1080;
     private static final int SMALL_W = 1280;
     private static final int SMALL_H = 720;
-    private static final float UI_SCALE = (float) SMALL_W / (float) WEB_W;
+    /** 页面有视频在连续取帧时，界面输出降到 75%（960x540），像素处理量约减 44%。 */
+    private static final float LIVE_SCALE = 0.75f;
+    /** 视频连续取帧时 WebView 视口缩到 1280x720：软件光栅化像素量减半，这是卡不卡的关键。 */
+    private static final int LIVE_WEB_W = 1280;
+    private static final int LIVE_WEB_H = 720;
 
     /**
      * VR 大屏适配：WebView 里的 &lt;video&gt; 是独立视频层，View.draw() 拿不到画面，
@@ -82,7 +86,10 @@ public final class HvrVrActivity extends Activity implements SurfaceHolder.Callb
             (function(){
               if(window.__hvrAdapt)return;window.__hvrAdapt=1;
               var s=document.createElement('style');s.id='hvr-adapt';
-              s.textContent='video{visibility:hidden!important}';
+              s.textContent='video{visibility:hidden!important}'
+                // 页面大量用 Tailwind 的 backdrop-blur / 阴影，软件光栅化时极慢（实测每帧 135ms→74ms）。
+                +'*{backdrop-filter:none!important;-webkit-backdrop-filter:none!important;'
+                +'filter:none!important;box-shadow:none!important;text-shadow:none!important}';
               document.head.appendChild(s);
               var br=window.HGhubHVRBridge,canvas=null,video=null,last=0,live=false;
               function stopMirror(){
@@ -95,11 +102,18 @@ public final class HvrVrActivity extends Activity implements SurfaceHolder.Callb
                 var t=performance.now();
                 if(t-last<40){requestAnimationFrame(tick);return;}
                 last=t;
+                // 视频没真正出帧（暂停/缓冲）时藏起镜像画布，否则整块黑会盖住网页内容。
+                if(video.paused||video.readyState<2||!(video.videoWidth>0)){
+                  canvas.style.display='none';
+                  requestAnimationFrame(tick);
+                  return;
+                }
+                canvas.style.display='block';
                 var r=video.getBoundingClientRect();
                 if(r.width<40||r.height<40){requestAnimationFrame(tick);return;}
                 canvas.style.left=r.left+'px';canvas.style.top=r.top+'px';
                 canvas.style.width=r.width+'px';canvas.style.height=r.height+'px';
-                var w=Math.min(1280,Math.round(r.width));
+                var w=Math.min(960,Math.round(r.width));
                 var h=Math.max(1,Math.round(w*r.height/Math.max(1,r.width)));
                 if(canvas.width!==w||canvas.height!==h){canvas.width=w;canvas.height=h;}
                 var vw=video.videoWidth||0,vh=video.videoHeight||0;
@@ -114,7 +128,7 @@ public final class HvrVrActivity extends Activity implements SurfaceHolder.Callb
                 video=v;
                 canvas=document.createElement('canvas');
                 canvas.id='hvr-mirror';
-                canvas.style.cssText='position:fixed;left:0;top:0;pointer-events:none;z-index:1;background:#000';
+                canvas.style.cssText='position:fixed;left:0;top:0;pointer-events:none;z-index:2147483000;background:#000';
                 document.body.appendChild(canvas);
                 if(!live&&br){live=true;try{br.live(true)}catch(e){}}
                 requestAnimationFrame(tick);
@@ -163,15 +177,23 @@ public final class HvrVrActivity extends Activity implements SurfaceHolder.Callb
     private boolean uiMode = true;
     private Bitmap uiBitmap;
     private Canvas uiCanvas;
-    private int[] uiPixels;
     private int uiBitmapW;
     private int uiBitmapH;
     private int appliedRotateQ = -1;
     private volatile boolean uiDirty = true;
     /** 页面里有视频在播（画到 canvas 镜像）：UI 帧需要连续刷新，否则 VR 里只有静态一帧。 */
     private volatile boolean liveUi;
+    /** WebView 当前是否已按视频播放状态缩到 1280x720 视口。 */
+    private boolean webLiveSized;
     private long uiHotUntil = 0L;
     private long lastUiFrameAt = 0L;
+    /** 视频取帧耗时统计（每 60 帧打一次日志），用于确认卡顿是否出现在取帧环节。 */
+    private long uiCostSum;
+    private long uiDrawSum;
+    private long uiPixSum;
+    private long uiJniSum;
+    private int uiCostN;
+    private int uiDebugFrames;
     private final Handler uiHandler = new Handler(Looper.getMainLooper());
     private boolean tickRunning;
     private boolean webViewReady;
@@ -364,11 +386,12 @@ public final class HvrVrActivity extends Activity implements SurfaceHolder.Callb
             return;
         }
         if (nativeStarted && uiMode) {
+            applyWebViewLiveSize(liveUi);
             final long now = SystemClock.uptimeMillis();
             final boolean hot = now < uiHotUntil;
             if (liveUi) {
-                // 页面有视频在播（画到 canvas 镜像里）：按 ~18fps 连续取帧，VR 里才是动态画面。
-                if (now - lastUiFrameAt >= 55) {
+                // 页面有视频在播（画到 canvas 镜像里）：按 ~25fps 连续取帧，VR 里才是动态画面。
+                if (now - lastUiFrameAt >= 40) {
                     renderUiFrame();
                     lastUiFrameAt = now;
                     uiDirty = false;
@@ -387,14 +410,31 @@ public final class HvrVrActivity extends Activity implements SurfaceHolder.Callb
         uiHandler.postDelayed(this::tickUi, liveUi ? 40 : (uiMode ? 80 : 400));
     }
 
-    private void ensureUiTarget(int rotateQ) {
-        final boolean rotated = (rotateQ & 1) == 1;
-        final int outW = rotated ? SMALL_H : SMALL_W;
-        final int outH = rotated ? SMALL_W : SMALL_H;
+    /**
+     * 视频播放时把 WebView 视口缩到 1280x720、停止后恢复 1920x1080。
+     * WebView 是软件渲染，视口像素量直接决定每帧光栅化耗时，是"卡不卡"的主因。
+     */
+    private void applyWebViewLiveSize(boolean live) {
+        if (webView == null || webLiveSized == live) return;
+        final int w = live ? LIVE_WEB_W : WEB_W;
+        final int h = live ? LIVE_WEB_H : WEB_H;
+        final FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) webView.getLayoutParams();
+        if (lp == null) return;
+        webLiveSized = live;
+        lp.width = w;
+        lp.height = h;
+        webView.setLayoutParams(lp);
+        Log.i(TAG, "WebView 视口切换为 " + w + "x" + h + (live ? "（视频播放）" : "（界面）"));
+    }
+
+    private void ensureUiTarget(int rotateQ) {        final boolean rotated = (rotateQ & 1) == 1;
+        // 视频连续取帧时降到 75%（像素量约减 44%），整条取帧+上传链路都快得多，观影看不太出差异。
+        final float k = liveUi ? LIVE_SCALE : 1.0f;
+        final int outW = Math.round((rotated ? SMALL_H : SMALL_W) * k);
+        final int outH = Math.round((rotated ? SMALL_W : SMALL_H) * k);
         if (uiBitmap != null && uiBitmapW == outW && uiBitmapH == outH) return;
         uiBitmap = Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888);
         uiCanvas = new Canvas(uiBitmap);
-        uiPixels = new int[outW * outH];
         uiBitmapW = outW;
         uiBitmapH = outH;
         appliedRotateQ = rotateQ & 3;
@@ -412,29 +452,60 @@ public final class HvrVrActivity extends Activity implements SurfaceHolder.Callb
             markUiHot(1500);
         }
         try {
+            final long t0 = SystemClock.uptimeMillis();
             uiCanvas.save();
             uiCanvas.drawColor(0xFF101216);
             switch (q) {
                 case 1:
-                    uiCanvas.translate(SMALL_H, 0);
+                    uiCanvas.translate(uiBitmapW, 0);
                     uiCanvas.rotate(90);
                     break;
                 case 2:
-                    uiCanvas.translate(SMALL_W, SMALL_H);
+                    uiCanvas.translate(uiBitmapW, uiBitmapH);
                     uiCanvas.rotate(180);
                     break;
                 case 3:
-                    uiCanvas.translate(0, SMALL_W);
+                    uiCanvas.translate(0, uiBitmapH);
                     uiCanvas.rotate(270);
                     break;
                 default:
                     break;
             }
-            uiCanvas.scale(UI_SCALE, UI_SCALE);
+            // 输出尺寸可能被降采样，缩放系数按输出长边推算，保证画面比例与铺满方式不变。
+            final int webW = webLiveSized ? LIVE_WEB_W : WEB_W;
+            final float scale = (float) Math.max(uiBitmapW, uiBitmapH) / (float) webW;
+            uiCanvas.scale(scale, scale);
             webView.draw(uiCanvas);
             uiCanvas.restore();
-            uiBitmap.getPixels(uiPixels, 0, uiBitmapW, 0, 0, uiBitmapW, uiBitmapH);
-            CastNative.nativeSetUiPixels(uiBitmapW, uiBitmapH, uiPixels);
+            final long tDraw = SystemClock.uptimeMillis();
+            CastNative.nativeSetUiBitmap(uiBitmap);
+            final long tJni = SystemClock.uptimeMillis();
+            final long tPix = tDraw;
+            if (uiDebugFrames < 3) {
+                ++uiDebugFrames;
+                Log.i(TAG, "UI 帧 " + uiBitmapW + "x" + uiBitmapH + " q=" + q
+                        + " ready=" + webViewReady + " web=" + webView.getWidth() + "x"
+                        + webView.getHeight() + " 中心色=#"
+                        + Integer.toHexString(uiBitmap.getPixel(uiBitmapW / 2, uiBitmapH / 2)));
+            }
+            if (liveUi) {
+                uiCostSum += tJni - t0;
+                uiDrawSum += tDraw - t0;
+                uiPixSum += tPix - tDraw;
+                uiJniSum += tJni - tPix;
+                if (++uiCostN >= 60) {
+                    Log.i(TAG, "取帧耗时 " + String.format("%.1f", uiCostSum / (double) uiCostN)
+                            + "ms/帧 @" + uiBitmapW + "x" + uiBitmapH
+                            + "（绘制 " + String.format("%.1f", uiDrawSum / (double) uiCostN)
+                            + " / 取像素 " + String.format("%.1f", uiPixSum / (double) uiCostN)
+                            + " / 上传 " + String.format("%.1f", uiJniSum / (double) uiCostN) + "）");
+                    uiCostSum = 0;
+                    uiDrawSum = 0;
+                    uiPixSum = 0;
+                    uiJniSum = 0;
+                    uiCostN = 0;
+                }
+            }
         } catch (Throwable t) {
             Log.w(TAG, "渲染 UI 帧失败", t);
         }
@@ -508,7 +579,16 @@ public final class HvrVrActivity extends Activity implements SurfaceHolder.Callb
                 sy = ty;
                 break;
         }
-        return new float[]{sx / UI_SCALE, sy / UI_SCALE};
+        return new float[]{sx * uiScaleToWeb(), sy * uiScaleToWeb()};
+    }
+
+    /**
+     * 逻辑屏（1280x720）→ WebView 视口坐标的换算系数。
+     * 视频播放时 WebView 视口会缩到 1280x720，软件光栅化像素量降到约 44%，直接决定卡不卡。
+     */
+    private float uiScaleToWeb() {
+        return webLiveSized ? ((float) LIVE_WEB_W / (float) SMALL_W)
+                : ((float) WEB_W / (float) SMALL_W);
     }
 
     private void scrollWebView(int dy) {

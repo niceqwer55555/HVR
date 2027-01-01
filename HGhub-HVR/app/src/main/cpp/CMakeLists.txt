@@ -47,6 +47,7 @@ target_sources(hghub_hvr PRIVATE ${XR_LOADER_SOURCES})
 target_link_libraries(hghub_hvr PRIVATE
         ${XR_LOADER_LIB}
         android
+        jnigraphics
         log
         EGL
         GLESv3)

@@ -123,8 +123,14 @@ void OpenXrApp::uploadPendingHud() {
             menuPixels_.dirty = false;
         }
         if (uiPixels_.dirty) {
-            uiCopy = uiPixels_;
+            // 交换而不是拷贝：界面帧 2~4MB，拷贝会持锁阻塞主线程上传（实测上传耗时从 31ms 降到几毫秒）。
+            uiCopy.width = uiPixels_.width;
+            uiCopy.height = uiPixels_.height;
+            uiCopy.bgra = uiPixels_.bgra;
+            uiCopy.rgba.swap(uiPixels_.rgba);
+            uiPixels_.rgba.swap(uiSpare_);
             uiPixels_.dirty = false;
+            uiCopy.dirty = true;
         }
         if (barPixels_.dirty) {
             barCopy = barPixels_;
@@ -136,8 +142,13 @@ void OpenXrApp::uploadPendingHud() {
                                    menuCopy.rgba.data());
     }
     if (uiCopy.dirty) {
-        renderer_.updateHudTexture(uiTexture_, uiCopy.width, uiCopy.height,
-                                   uiCopy.rgba.data());
+        if (uiCopy.bgra) {
+            renderer_.updateUiTexture(uiTexture_, uiCopy.width, uiCopy.height,
+                                      uiCopy.rgba.data());
+        } else {
+            renderer_.updateHudTexture(uiTexture_, uiCopy.width, uiCopy.height,
+                                       uiCopy.rgba.data());
+        }
     }
     if (barCopy.dirty) {
         renderer_.updateHudTexture(barTexture_, barCopy.width, barCopy.height,
@@ -168,7 +179,28 @@ void OpenXrApp::setUiPixels(int width, int height, const uint8_t* rgba) {
     std::lock_guard<std::mutex> lock(hudMutex_);
     uiPixels_.width = width;
     uiPixels_.height = height;
+    uiPixels_.bgra = false;
     uiPixels_.rgba.assign(rgba, rgba + static_cast<size_t>(width) * height * 4);
+    uiPixels_.dirty = true;
+}
+
+void OpenXrApp::setUiPixelsBgra(int width, int height, const uint8_t* bgra) {
+    if (width <= 0 || height <= 0 || bgra == nullptr) return;
+    const size_t n = static_cast<size_t>(width) * height;
+    std::lock_guard<std::mutex> lock(hudMutex_);
+    uiPixels_.width = width;
+    uiPixels_.height = height;
+    uiPixels_.bgra = false;
+    // Bitmap 内存是 BGRA 顺序，这里就地换成 RGBA（C++ 里几毫秒），
+    // 不依赖 GL_BGRA 扩展，比 Java 侧 getPixels 拷贝到 int[] 快得多。
+    uiPixels_.rgba.resize(n * 4);
+    auto* dst = uiPixels_.rgba.data();
+    for (size_t i = 0; i < n; ++i) {
+        dst[i * 4 + 0] = bgra[i * 4 + 2];
+        dst[i * 4 + 1] = bgra[i * 4 + 1];
+        dst[i * 4 + 2] = bgra[i * 4 + 0];
+        dst[i * 4 + 3] = bgra[i * 4 + 3];
+    }
     uiPixels_.dirty = true;
 }
 

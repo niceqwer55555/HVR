@@ -3,6 +3,9 @@
 #include <GLES3/gl3.h>
 #include <GLES2/gl2ext.h>
 
+#include <unordered_map>
+#include <utility>
+
 #include "math_util.h"
 
 // 立体/投影模式，取值与 Java 侧 CastConfig.STEREO_* 一一对应。
@@ -162,6 +165,8 @@ public:
     // 头前 HUD（VR 设置菜单 / 外挂字幕）：RGBA 像素由 Java Canvas 绘制后上传。
     // 需要在渲染线程的 EGL 上下文中调用。
     void updateHudTexture(GLuint& texture, int width, int height, const uint8_t* rgba);
+    // 视频连续取帧的高频路径：Bitmap 原始 BGRA 字节直接上传，省掉一次逐像素颜色通道转换。
+    void updateUiTexture(GLuint& texture, int width, int height, const uint8_t* bgra);
     void drawHud(const Mat4& viewProj, const XrVector3f& headPos,
                  const XrQuaternionf& headOri, const HudPlane& plane,
                  GLuint texture, float alpha);
@@ -201,6 +206,10 @@ private:
     GLuint sphereEbo_ = 0;
     int sphereIndexCount_ = 0;
     bool sphereReady_ = false;
+
+    // 已上传 HUD/界面纹理的尺寸：尺寸不变时只用 glTexSubImage2D 更新像素，
+    // 避免每帧 glTexImage2D 重新分配纹理（视频连续取帧时非常吃驱动开销）。
+    std::unordered_map<GLuint, std::pair<int, int>> hudTexSize_;
 
     // 光标四边形
     GLuint quadVao_ = 0;
