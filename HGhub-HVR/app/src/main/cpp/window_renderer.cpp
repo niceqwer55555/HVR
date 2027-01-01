@@ -743,17 +743,8 @@ void WindowRenderer::drawRays(const Mat4& viewProj,
         glDrawArrays(GL_LINES, 0, lineCount * 2);
     }
 
-    // 命中光标：贴在命中点前方一点的小白块
-    glBindVertexArray(quadVao_);
-    for (int hand = 0; hand < 2; ++hand) {
-        if (!rayHit[hand]) continue;
-        const Mat4 cursorModel = mat4Multiply(
-            mat4Translation(hitPoints[hand].x, hitPoints[hand].y, hitPoints[hand].z + 0.006f),
-            mat4Scale(0.022f, 0.022f, 1.0f));
-        glUniformMatrix4fv(uModelColor_, 1, GL_FALSE, cursorModel.m);
-        glUniform4f(uColor_, 1.0f, 1.0f, 1.0f, 1.0f);
-        glDrawElements(GL_TRIANGLES, 6, GL_UNSIGNED_SHORT, nullptr);
-    }
+    // 命中提示不再画白方块：改由 openxr_app 用注视准星（小圆环 + 中心点）绘制，
+    // 白方块贴在画面上很像"屏幕脏了一块"，圆环更明确是光标。
 
     glBindVertexArray(0);
     glUseProgram(0);

@@ -1680,6 +1680,18 @@ void OpenXrApp::renderFrame(const XrFrameState& frameState) {
             renderer_.drawGazePointer(view, projection, gazePointer);
         } else {
             renderer_.drawRays(viewProjection, rays_, rayHit_, hitPoints_);
+            // 手柄射线命中的位置用小圆环准星标出来（此前是贴在画面上的白色方块，
+            // 看起来像屏幕脏了一块）。
+            for (int hand = 0; hand < 2; ++hand) {
+                if (!rayHit_[hand]) continue;
+                GazePointer cursorPointer;
+                cursorPointer.beamVisible = false;
+                cursorPointer.reticleVisible = true;
+                cursorPointer.reticlePos = hitPoints_[hand];
+                cursorPointer.reticleAlpha = 0.9f;
+                cursorPointer.progress = 0.0f;
+                renderer_.drawGazePointer(view, projection, cursorPointer);
+            }
         }
         glDisable(GL_DEPTH_TEST);
 
