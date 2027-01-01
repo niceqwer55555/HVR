@@ -73,10 +73,11 @@ public final class HvrVrActivity extends Activity implements SurfaceHolder.Callb
     private static final float UI_SCALE = (float) SMALL_W / (float) WEB_W;
 
     /**
-     * VR 大屏适配：WebView 里的 <video> 用的是独立视频层，View.draw() 截不到，
+     * VR 大屏适配：WebView 里的 &lt;video&gt; 用的是独立视频层，View.draw() 截不到，
      * 上传给 OpenXR 的纹理里就是一块黑色，首页「为你推荐」自动播放看起来像没内容。
-     * 这里在 VR 内隐藏 <video>、把封面背景层还原成清晰封面，用户点「观看完整作品」
-     * 时再走原生 OES 视频播放（uiMode=false），VR 里就能正常看到画面。
+     * 这里在 VR 内隐藏 &lt;video&gt;、把封面背景层还原成清晰封面；同时监听页面视频，
+     * 一旦首页推荐流真的播起来，就把真正可播的地址（本地代理 /hpp/ 地址）交给原生
+     * OES 播放器接管，VR 里才有画面。
      */
     private static final String VR_ADAPT_JS =
             "(function(){if(window.__hvrAdapt)return;window.__hvrAdapt=1;"
@@ -84,7 +85,70 @@ public final class HvrVrActivity extends Activity implements SurfaceHolder.Callb
                     + "s.textContent='video{visibility:hidden!important}"
                     + "[class*=\"blur-3xl\"]{filter:blur(10px) brightness(1.2)!important;"
                     + "transform:none!important;opacity:1!important}';"
-                    + "document.head.appendChild(s);})()";
+                    + "document.head.appendChild(s);"
+                    // 页面用 blob(MSE) 播视频，原生播不了，所以要记下 media.prepare 返回的
+                    // 代理播放地址（http://127.0.0.1:<port>/hpp/<session>/<n>）。
+                    + "var mediaUrl='',manualAt=0,handed=false;"
+                    + "window.__hvrLog=function(m){try{"
+                    + "window.__TAURI_INTERNALS__.invoke('debug_log',{msg:'[HVR] '+m})}catch(e){}};"
+                    + "function pick(v){var out=[];(function walk(x,d){"
+                    + "if(!x||d>4)return;"
+                    + "if(typeof x==='string'){if(x.indexOf('/hpp/')>0)out.push(x);return;}"
+                    + "if(Object.prototype.toString.call(x)==='[object Array]'){"
+                    + "for(var i=0;i<x.length;i++)walk(x[i],d+1);return;}"
+                    + "if(typeof x==='object'){for(var k in x)"
+                    + "if(Object.prototype.hasOwnProperty.call(x,k))walk(x[k],d+1);}})(v,0);return out;}"
+                    + "var br=window.HGhubHVRBridge;"
+                    + "if(br&&!br.__hvrWrapped){br.__hvrWrapped=1;var orig=br.play;"
+                    + "br.play=function(){manualAt=Date.now();return orig.apply(br,arguments);};}"
+                    + "var ti=window.__TAURI_INTERNALS__;"
+                    + "if(ti&&ti.invoke&&!ti.__hvrWrapped){var oi=ti.invoke;ti.__hvrWrapped=1;"
+                    + "ti.invoke=function(cmd,args){var r=oi(cmd,args);try{"
+                    + "if(cmd==='hpp_manage'&&args&&/^(media|live)\\.prepare$/.test(args.action||'')){"
+                    + "r.then(function(res){var u=pick(res);if(u.length)mediaUrl=u[0];});"
+                    + "}}catch(e){}return r;};}"
+                    // 兜底：直接抓响应地址。页面用 HLS(MSE) 播放，视频本身是 blob，
+                    // 原生只能播得到 m3u8 播放列表（MediaPlayer 支持 HLS）或整段视频。
+                    + "var playlist='',at=0;"
+                    + "var of=window.fetch;"
+                    + "if(of&&!window.__hvrFetch){window.__hvrFetch=1;"
+                    + "window.fetch=function(u){var p=of.apply(this,arguments);try{"
+                    + "p.then(function(r){var ct=(r.headers&&r.headers.get('content-type'))||'';"
+                    + "var ru=r.url||'';if(ru.indexOf('/hpp/')<0)return;"
+                    + "if(/mpegurl/i.test(ct)){playlist=ru;at=Date.now();window.__hvrPlaylist=ru;}"
+                    + "else if(ct.indexOf('video/')===0&&ct.indexOf('mp2t')<0)"
+                    + "{mediaUrl=ru;window.__hvrMedia=ru;}});"
+                    + "}catch(e){}return p;};}"
+                    // hls.js 多数用 XHR 取流，这里也挂上，才能抓到 m3u8/整段视频地址。
+                    + "function note(ct,ru){if(!ru||ru.indexOf('/hpp/')<0)return;"
+                    + "if(/mpegurl/i.test(ct)){playlist=ru;at=Date.now();window.__hvrPlaylist=ru;"
+                    + "if(window.__hvrLog)window.__hvrLog('录制到播放列表 '+ru);}"
+                    + "else if(ct.indexOf('video/')===0&&ct.indexOf('mp2t')<0)"
+                    + "{mediaUrl=ru;window.__hvrMedia=ru;}}"
+                    + "var XO=XMLHttpRequest.prototype.open;"
+                    + "if(!window.__hvrXhr){window.__hvrXhr=1;"
+                    + "XMLHttpRequest.prototype.open=function(){"
+                    + "var self=this;self.addEventListener('load',function(){try{"
+                    + "note(self.getResponseHeader('content-type')||'',self.responseURL||'');"
+                    + "}catch(e){}});return XO.apply(self,arguments);};}"
+                    + "setInterval(function(){"
+                    + "if(handed)return;"
+                    + "if(!window.HGhubHVRBridge)return;"
+                    + "if(Date.now()-manualAt<2500)return;"
+                    + "var vs=document.querySelectorAll('video'),url='';"
+                    + "for(var i=0;i<vs.length;i++){var v=vs[i];"
+                    + "if(v.readyState<2||v.paused||v.currentTime<0.2)continue;"
+                    + "var r=v.getBoundingClientRect();"
+                    + "if(r.width*r.height<innerWidth*innerHeight*0.4)continue;"
+                    + "var src=v.currentSrc||v.src||'';"
+                    + "url=src.indexOf('http')===0?src:mediaUrl;break;}"
+                    + "if(Date.now()-at<30000&&playlist)url=playlist;"
+                    + "if(!url)return;"
+                    + "handed=true;"
+                    + "if(window.__hvrLog)window.__hvrLog('首页视频交给原生播放 '+url);"
+                    + "var t=(document.title||'').replace('HGhub · ','');"
+                    + "try{window.HGhubHVRBridge.autoPlay(url,t||'HGhub')}catch(e){}"
+                    + "},1000);})()";
 
     /** 当前由 VR 界面模式（原版 WebView 虚拟大屏）显示，VrHud 用。 */
     static volatile boolean uiModeActive = true;
@@ -121,8 +185,12 @@ public final class HvrVrActivity extends Activity implements SurfaceHolder.Callb
     private Uri videoUri;
     private String videoUrl;
     private String videoTitle;
+    /** 本地化后的 HLS 播放列表路径（为空则直接播原始地址）。 */
+    private volatile String localizedSource;
     private MediaPlayer mediaPlayer;
     private boolean playing;
+    /** 本次播放是否由首页推荐流自动交接而来（失败时自动退回界面）。 */
+    private volatile boolean autoHandoff;
 
     // ---- 触摸注入状态（主线程）----
     private long touchDownTime;
@@ -465,6 +533,7 @@ public final class HvrVrActivity extends Activity implements SurfaceHolder.Callb
         if (uiMode) return;
         uiMode = true;
         uiModeActive = true;
+        autoHandoff = false;
         releaseMediaPlayer();
         HvrPlayback.prepared = false;
         HvrPlayback.playing = false;
@@ -492,6 +561,7 @@ public final class HvrVrActivity extends Activity implements SurfaceHolder.Callb
 
     private void playFromBridge(String url, String title, int stereoMode) {
         if (url == null || url.trim().isEmpty()) return;
+        autoHandoff = false;
         videoUri = null;
         videoUrl = url.trim();
         videoTitle = title == null ? "" : title;
@@ -517,9 +587,69 @@ public final class HvrVrActivity extends Activity implements SurfaceHolder.Callb
         }
     }
 
+    /**
+     * 把 HLS 播放列表落成本地 .m3u8：MediaPlayer 靠后缀/内容判断 HLS，插件的代理地址
+     * 形如 http://127.0.0.1:port/hpp/&lt;session&gt;/0?v=0，没有后缀会报 what=1；
+     * 同时把相对分片地址补全成绝对地址，MediaPlayer 才能自己取流。
+     *
+     * @return 本地播放列表路径；不是 m3u8 或下载失败返回 null（回落到原始地址）。
+     */
+    private String localizePlaylist(String url) {
+        if (url == null || !url.startsWith("http")) return null;
+        java.net.HttpURLConnection conn = null;
+        try {
+            final java.net.URL u = new java.net.URL(url);
+            conn = (java.net.HttpURLConnection) u.openConnection();
+            conn.setConnectTimeout(6000);
+            conn.setReadTimeout(6000);
+            final String ct = conn.getContentType();
+            if (ct == null || !ct.toLowerCase().contains("mpegurl")) return null;
+            final java.io.BufferedReader reader = new java.io.BufferedReader(
+                    new java.io.InputStreamReader(conn.getInputStream(), "UTF-8"));
+            final StringBuilder text = new StringBuilder();
+            String line;
+            while ((line = reader.readLine()) != null) {
+                final String trimmed = line.trim();
+                if (trimmed.isEmpty() || trimmed.startsWith("#")) {
+                    text.append(line).append('\n');
+                } else {
+                    text.append(new java.net.URL(u, trimmed)).append('\n');
+                }
+            }
+            reader.close();
+            final java.io.File file = new java.io.File(getCacheDir(), "hvr_playlist.m3u8");
+            try (java.io.FileOutputStream out = new java.io.FileOutputStream(file)) {
+                out.write(text.toString().getBytes("UTF-8"));
+            }
+            Log.i(TAG, "播放列表已保存 " + file + " 长度 " + text.length());
+            return file.getAbsolutePath();
+        } catch (Throwable t) {
+            Log.w(TAG, "播放列表本地化失败: " + url, t);
+            return null;
+        } finally {
+            if (conn != null) conn.disconnect();
+        }
+    }
+
     /** 渲染线程已创建好 OES 纹理并给出 Surface：用 MediaPlayer 播放视频。 */
+    /**
+     * 开始播放：http 地址先在线程里把 HLS 播放列表落成本地 .m3u8（网络请求不能放主线程），
+     * 再切回主线程创建 MediaPlayer。
+     */
     private void startVideo() {
-        releaseMediaPlayer();
+        final String url = videoUrl;
+        if (url == null || videoUri != null || !url.startsWith("http")) {
+            startVideoInner();
+            return;
+        }
+        showStatus("正在准备视频…");
+        new Thread(() -> {
+            localizedSource = localizePlaylist(url);
+            runOnUiThread(this::startVideoInner);
+        }, "hvr-playlist").start();
+    }
+
+    private void startVideoInner() {        releaseMediaPlayer();
         HvrPlayback.prepared = false;
         HvrPlayback.playing = false;
         HvrPlayback.positionMs = 0;
@@ -534,7 +664,9 @@ public final class HvrVrActivity extends Activity implements SurfaceHolder.Callb
             if (uri != null) {
                 player.setDataSource(this, uri);
             } else {
-                player.setDataSource(url);
+                // 页面播的是 HLS(m3u8)，代理地址没有 .m3u8 后缀，MediaPlayer 认不出来
+                // （what=1），所以优先播本地化后的播放列表。
+                player.setDataSource(localizedSource != null ? localizedSource : url);
             }
             if (inputSurface != null) player.setSurface(inputSurface);
             player.setLooping(false);
@@ -565,6 +697,12 @@ public final class HvrVrActivity extends Activity implements SurfaceHolder.Callb
                 Log.e(TAG, "MediaPlayer 错误 what=" + what + " extra=" + extra);
                 final String detail = "视频播放失败（what=" + what + " extra=" + extra + "）";
                 runOnUiThread(() -> showStatus(detail));
+                if (autoHandoff) {
+                    // 自动交接的地址播不了（多为代理取流失败）：退回界面，别停在黑屏。
+                    autoHandoff = false;
+                    Log.w(TAG, "自动交接播放失败，退回原版界面: " + videoUrl);
+                    uiHandler.postDelayed(this::enterUiMode, 2500);
+                }
                 return true;
             });
             player.prepareAsync();
@@ -922,6 +1060,16 @@ public final class HvrVrActivity extends Activity implements SurfaceHolder.Callb
         @JavascriptInterface
         public void play(String url, String title, int stereoMode) {
             runOnUiThread(() -> playFromBridge(url, title == null ? "" : title, stereoMode));
+        }
+
+        /** 页面首页推荐流自动播放交接：原生播放失败时自动退回界面，用户不会卡在黑屏。 */
+        @JavascriptInterface
+        public void autoPlay(String url, String title) {
+            runOnUiThread(() -> {
+                playFromBridge(url, title == null ? "" : title,
+                        HvrPlayback.stereoMode(HvrVrActivity.this));
+                autoHandoff = true;
+            });
         }
 
         @JavascriptInterface

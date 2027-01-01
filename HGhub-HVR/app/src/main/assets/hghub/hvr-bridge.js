@@ -76,6 +76,8 @@
   window.HGhubHVRBridge = {
     play: (url, title, stereoMode) => native.play(url, title || '',
       stereoMode ?? JSON.parse(native.getState()).stereoMode),
+    // 页面自动播放（首页推荐流）交接给原生播放器：失败时宿主会自动退回界面。
+    autoPlay: (url, title) => native.autoPlay(url, title || ''),
     setStereoMode: (mode) => native.setStereoMode(mode),
     setControlMode: (mode) => native.setControlMode(mode),
     recenter: () => native.recenter(),

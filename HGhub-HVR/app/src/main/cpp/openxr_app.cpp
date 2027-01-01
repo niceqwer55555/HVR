@@ -34,6 +34,22 @@ XrQuaternionf quatMul(const XrQuaternionf& a, const XrQuaternionf& b) {
             a.w * b.z + a.x * b.y - a.y * b.x + a.z * b.w,
             a.w * b.w - a.x * b.x - a.y * b.y - a.z * b.z};
 }
+
+// 归一化线性插值（四元数球面插值近似）：把 3DoF 瞄准零点平滑拉向当前握姿。
+XrQuaternionf quatNlerp(const XrQuaternionf& a, const XrQuaternionf& b, float t) {
+    const float dot = a.x * b.x + a.y * b.y + a.z * b.z + a.w * b.w;
+    const float sign = dot < 0.0f ? -1.0f : 1.0f;
+    XrQuaternionf out{a.x + (b.x * sign - a.x) * t, a.y + (b.y * sign - a.y) * t,
+                      a.z + (b.z * sign - a.z) * t, a.w + (b.w * sign - a.w) * t};
+    const float len = sqrtf(out.x * out.x + out.y * out.y + out.z * out.z + out.w * out.w);
+    if (len > 1e-6f) {
+        out.x /= len;
+        out.y /= len;
+        out.z /= len;
+        out.w /= len;
+    }
+    return out;
+}
 }  // namespace
 
 const HudPlane OpenXrApp::kMenuPlane = kMenuPlaneDef;
@@ -1175,6 +1191,7 @@ void OpenXrApp::handleInput(const XrFrameState& frameState) {
         rays_[hand].stale = false;
         rays_[hand].synthetic = false;
         rays_[hand].useDrawOrigin = false;
+        aimRelValid_[hand] = false;
         // 手柄休眠 / 丢追踪时仍给一束可见光标：优先沿用最近 20 s 的姿态（变暗），
         // 没有历史姿态就沿头部朝向前下方合成一支（也变暗），保证"手柄在线就有射线"。
         const auto keepLastPose = [&]() {
@@ -1253,6 +1270,8 @@ void OpenXrApp::handleInput(const XrFrameState& frameState) {
             const XrQuaternionf headInv{-headOrientation_.x, -headOrientation_.y,
                                         -headOrientation_.z, headOrientation_.w};
             const XrQuaternionf rel = quatMul(headInv, location.pose.orientation);
+            aimRel_[hand] = rel;
+            aimRelValid_[hand] = true;
             if (!aimCalibValid_[hand]) {
                 aimCalib_[hand] = rel;
                 aimCalibValid_[hand] = true;
@@ -1454,6 +1473,38 @@ void OpenXrApp::handleInput(const XrFrameState& frameState) {
                             rays_[1].direction.z);
     }
 
+
+    // 3DoF 瞄准零点自愈：手柄只有陀螺仪姿态，握姿和开机时的零点稍有偏差（或者漂移了），
+    // 射线就会一直打不到屏幕、看起来"手柄失效"。这里在射线连续打空 0.6 秒后，把零点
+    // 慢慢拉向当前握姿，光标自动回到屏幕中央，用户随时能重新点中界面。
+    for (int hand = 0; hand < 2; ++hand) {
+        if (!aimRelValid_[hand] || !aimCalibValid_[hand]) {
+            aimMissSince_[hand] = 0;
+            continue;
+        }
+        float barU = 0.0f;
+        float barV = 0.0f;
+        const bool onTarget = rayHit_[hand] ||
+                              hitTestScreenBar(toHeadLocalRay(rays_[hand]), layout, &barU, &barV);
+        if (onTarget) {
+            aimMissSince_[hand] = 0;
+            continue;
+        }
+        if (aimMissSince_[hand] == 0) {
+            aimMissSince_[hand] = now;
+            continue;
+        }
+        if (now - aimMissSince_[hand] < 600'000'000LL) continue;
+        const XrQuaternionf before = aimCalib_[hand];
+        aimCalib_[hand] = quatNlerp(aimCalib_[hand], aimRel_[hand], 0.08f);
+        // 明显回正时打一条日志，方便实戴排查。
+        if (fabsf(before.x - aimCalib_[hand].x) + fabsf(before.y - aimCalib_[hand].y) +
+                    fabsf(before.z - aimCalib_[hand].z) >
+            0.25f) {
+            __android_log_print(ANDROID_LOG_INFO, kTag, "手柄%d 射线长时间未命中，瞄准零点自动回正",
+                                hand);
+        }
+    }
 
     // ---- 握持键：抓住窗口（转头方向拖动改变朝向/仰角，摇杆改变大小/距离）----
     for (int hand = 0; hand < 2; ++hand) {

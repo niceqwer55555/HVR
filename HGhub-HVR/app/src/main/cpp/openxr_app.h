@@ -235,6 +235,10 @@ private:
     // 回中（短按主页键）时重新对零点，光标回到屏幕中央。
     XrQuaternionf aimCalib_[2] = {{0.0f, 0.0f, 0.0f, 1.0f}, {0.0f, 0.0f, 0.0f, 1.0f}};
     bool aimCalibValid_[2] = {false, false};
+    // 当帧手柄相对头显的姿态（3DoF 瞄准零点自愈用）以及"射线连续打空"的起始时间。
+    XrQuaternionf aimRel_[2] = {{0.0f, 0.0f, 0.0f, 1.0f}, {0.0f, 0.0f, 0.0f, 1.0f}};
+    bool aimRelValid_[2] = {false, false};
+    XrTime aimMissSince_[2] = {0, 0};
     // 手柄最近一次上报 aim 姿态的时间（纳秒）；休眠/短时丢追踪时用它保留射线常显
     XrTime rayLastSeenTime_[2] = {0, 0};
     bool rayHit_[2] = {false, false};
