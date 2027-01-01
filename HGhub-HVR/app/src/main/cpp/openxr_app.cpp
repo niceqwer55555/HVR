@@ -1150,6 +1150,8 @@ void OpenXrApp::handleInput(const XrFrameState& frameState) {
         XrActionStatePose poseState{XR_TYPE_ACTION_STATE_POSE};
         poseState.next = nullptr;
         xrGetActionStatePose(session_, &getInfo, &poseState);
+        // 记录手柄在线时刻，供"找不到手柄时自动切换注视操控"判断。
+        if (poseState.isActive == XR_TRUE) controllerActiveTime_ = now;
 
         // 诊断：每 2 秒打一次 aim 姿态状态，区分"运行时不活跃"与"定位无效"
         static XrTime lastAimLog[2] = {0, 0};
@@ -1306,11 +1308,22 @@ void OpenXrApp::handleInput(const XrFrameState& frameState) {
     }
     prevMenu_ = menu;
 
-    bool gazeMode = false;
+    // 操控方式：用户设置优先；没有手柄时自动降级到注视操控。
+    if (firstInputTime_ == 0) firstInputTime_ = now;
+    bool prefGaze = false;
     {
         std::lock_guard<std::mutex> lock(mutex_);
-        gazeMode = controlMode_ == CONTROL_MODE_GAZE;
+        prefGaze = controlMode_ == CONTROL_MODE_GAZE;
     }
+    const XrTime sinceSeen = controllerActiveTime_ != 0 ? now - controllerActiveTime_
+                                                        : now - firstInputTime_;
+    const bool autoGaze = !prefGaze && sinceSeen > 3'000'000'000LL;
+    if (autoGaze != autoGazeActive_) {
+        autoGazeActive_ = autoGaze;
+        report(autoGaze ? "未检测到手柄，已自动切换为注视操控：视线对准窗口驻留 1 秒点击"
+                        : "已检测到手柄，自动切回手柄操控");
+    }
+    const bool gazeMode = prefGaze || autoGaze;
 
     // 注视模式下抬头约 32° 持续 1.2 秒也可唤出菜单（无需手柄）。
     if (gazeMode && !menuOpen_.load() && headRay_.valid && headRay_.direction.y > 0.53f) {
@@ -1582,6 +1595,8 @@ void OpenXrApp::renderFrame(const XrFrameState& frameState) {
         std::lock_guard<std::mutex> lock(mutex_);
         gazeMode = controlMode_ == CONTROL_MODE_GAZE;
     }
+    // handleInput 里判定过"没有手柄"的自动降级，绘制侧要跟着走。
+    gazeMode = gazeMode || autoGazeActive_;
     const bool menuOpen = menuOpen_.load();
     GazePointer gazePointer;
     if (gazeMode) {

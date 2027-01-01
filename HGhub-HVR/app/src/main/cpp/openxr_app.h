@@ -265,6 +265,11 @@ private:
     bool gazeDwellFired_ = false;
     XrTime gazeDwellStart_ = 0;
     float gazeDwellProgress_ = 0.0f;
+    // 找不到手柄时的自动降级：aim 动作连续 3 秒不活跃即视为没有手柄，自动改用注视操控。
+    // 自动模式不写用户偏好，手柄一回来立刻切回用户设置的操控方式。
+    XrTime controllerActiveTime_ = 0;
+    XrTime firstInputTime_ = 0;
+    bool autoGazeActive_ = false;
     XrTime menuDownTime_ = 0;
     bool menuLongFired_ = false;
     // VR 设置菜单输入状态（仅渲染线程读写）
