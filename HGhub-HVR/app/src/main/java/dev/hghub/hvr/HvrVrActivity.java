@@ -176,12 +176,17 @@ public final class HvrVrActivity extends Activity implements SurfaceHolder.Callb
                   var v=vs[i];
                   var r=v.getBoundingClientRect();
                   var a=r.width*r.height;
-                  if(a>bigA){bigA=a;big=v;}
-                  if(v.paused||v.readyState<2)continue;
+                  var inView=r.bottom>0&&r.top<innerHeight&&r.right>0&&r.left<innerWidth;
+                  if(inView&&a>bigA){bigA=a;big=v;}
+                  // 详情页/短剧页的播放器常常停在那里等一次点击，VR 里没人去点，所以暂停态也算候选。
+                  if(!inView||v.readyState<2)continue;
                   if(a<innerWidth*innerHeight*0.3)continue;
                   picked=v;break;
                 }
-                // 页面视频正在播：优先交接给原生硬解（4K/8K）。
+                if(picked&&picked.paused){
+                  try{picked.muted=true;var pp=picked.play();if(pp&&pp.catch)pp.catch(function(){});}catch(e){}
+                }
+                // 页面视频就绪/在播：优先交接给原生硬解（4K/8K）。
                 if(picked&&Date.now()-handAt>4000&&handoff(picked))return;
                 // 首页推荐流有时会停在首帧（暂停态），VR 里就是一张静态图：主动拉起播放。
                 if(!picked&&big&&bigA>innerWidth*innerHeight*0.3&&big.paused){

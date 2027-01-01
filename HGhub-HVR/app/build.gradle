@@ -10,8 +10,8 @@ android {
         applicationId 'dev.hghub.hvr'
         minSdk 29
         targetSdk 34
-        versionCode 27
-        versionName '0.1.29'
+        versionCode 28
+        versionName '0.1.30'
 
         ndk {
             // 华为 VR SDK 3.5 官方 Demo 与真机运行时以 armeabi-v7a 为生产 ABI，
