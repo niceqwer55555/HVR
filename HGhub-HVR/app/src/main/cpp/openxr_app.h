@@ -126,6 +126,10 @@ private:
     // 射线与窗口下边缘的快捷条求交（u/v 为快捷条左上角原点归一化坐标，v 向下）
     bool hitTestScreenBar(const PointerRay& ray, const WindowLayout& layout, float* u,
                           float* v) const;
+    // 屏幕固定在头显前方：窗口布局用的是"头显局部"坐标，命中判定前要把世界射线
+    // 换到这个坐标系，命中点再换算回世界坐标用于绘制。
+    PointerRay toHeadLocalRay(const PointerRay& ray) const;
+    XrVector3f headLocalToWorld(const XrVector3f& point) const;
     void emitMenuPointer(int action, float u, float v);
     void emitBarPointer(int action, float u, float v);
     void handleMenuInput(XrTime now, const bool trigger[2], bool gazeMode, float dt);

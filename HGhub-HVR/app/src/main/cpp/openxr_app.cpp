@@ -893,6 +893,30 @@ bool OpenXrApp::hitTest(const PointerRay& ray, const WindowLayout& layout, float
     return true;
 }
 
+// 屏幕固定在头显前方：窗口布局（yaw / 仰角 / 距离）都在"头显局部"坐标系里，
+// 因此命中判定前要先把世界射线换算到头显局部，命中点再换算回世界用于绘制。
+PointerRay OpenXrApp::toHeadLocalRay(const PointerRay& ray) const {
+    PointerRay out = ray;
+    if (!headRay_.valid) return out;
+    const XrQuaternionf inverse{-headOrientation_.x, -headOrientation_.y,
+                                -headOrientation_.z, headOrientation_.w};
+    const XrVector3f rel{ray.origin.x - headRay_.origin.x, ray.origin.y - headRay_.origin.y,
+                         ray.origin.z - headRay_.origin.z};
+    xrRotateVector(inverse, rel, &out.origin);
+    xrRotateVector(inverse, ray.direction, &out.direction);
+    return out;
+}
+
+XrVector3f OpenXrApp::headLocalToWorld(const XrVector3f& point) const {
+    if (!headRay_.valid) return point;
+    XrVector3f rotated{};
+    xrRotateVector(headOrientation_, point, &rotated);
+    rotated.x += headRay_.origin.x;
+    rotated.y += headRay_.origin.y;
+    rotated.z += headRay_.origin.z;
+    return rotated;
+}
+
 bool OpenXrApp::hitTestScreenBar(const PointerRay& ray, const WindowLayout& layout, float* u,
                                  float* v) const {
     if (!ray.valid || !screenBarOpen_.load()) return false;
@@ -1029,7 +1053,9 @@ void OpenXrApp::handleGazeInput(const XrFrameState& frameState, const WindowLayo
     float u = 0.5f;
     float v = 0.5f;
     XrVector3f hit{};
-    const bool hover = hitTest(headRay_, layout, &u, &v, &hit);
+    XrVector3f localHit{};
+    const bool hover = hitTest(toHeadLocalRay(headRay_), layout, &u, &v, &localHit);
+    if (hover) hit = headLocalToWorld(localHit);
     gazeHover_ = hover;
     if (hover) {
         // 命中点沿视线向观察者回退 1.2 cm 放准星，避免与窗口表面共面。
@@ -1365,7 +1391,10 @@ void OpenXrApp::handleInput(const XrFrameState& frameState) {
             rayHit_[hand] = false;
             continue;
         }
-        rayHit_[hand] = hitTest(rays_[hand], layout, &hitU[hand], &hitV[hand], &hitPoints_[hand]);
+        const PointerRay localRay = toHeadLocalRay(rays_[hand]);
+        XrVector3f localHit{};
+        rayHit_[hand] = hitTest(localRay, layout, &hitU[hand], &hitV[hand], &localHit);
+        if (rayHit_[hand]) hitPoints_[hand] = headLocalToWorld(localHit);
     }
 
 
@@ -1412,7 +1441,7 @@ void OpenXrApp::handleInput(const XrFrameState& frameState) {
         int barHand = -1;
         for (int hand = 1; hand >= 0; --hand) {
             float u = 0.0f, v = 0.0f;
-            if (hitTestScreenBar(rays_[hand], layout, &u, &v)) {
+            if (hitTestScreenBar(toHeadLocalRay(rays_[hand]), layout, &u, &v)) {
                 barHand = hand;
                 barLastU_ = u;
                 barLastV_ = v;
@@ -1575,6 +1604,11 @@ void OpenXrApp::renderFrame(const XrFrameState& frameState) {
     }
     const XrVector3f hudHeadPos = headRay_.valid ? headRay_.origin : views[0].pose.position;
     const XrQuaternionf hudHeadOri = headRay_.valid ? headOrientation_ : views[0].pose.orientation;
+    // 屏幕固定在头显前方：窗口布局以头显为原点，渲染时把头显位姿作为父变换。
+    XrPosef headPose{};
+    headPose.orientation = hudHeadOri;
+    headPose.position = hudHeadPos;
+    const Mat4 headWorld = mat4FromPose(headPose);
 
     XrCompositionLayerProjectionView projectionViews[2];
     for (auto& pv : projectionViews) {
@@ -1651,6 +1685,8 @@ void OpenXrApp::renderFrame(const XrFrameState& frameState) {
         const Mat4 view = mat4ViewFromPose(views[eye].pose);
         const Mat4 projection = mat4PerspectiveFov(views[eye].fov, 0.05f, 50.0f);
         const Mat4 viewProjection = mat4Multiply(projection, view);
+        // 窗口/快捷条挂在头显前方，所以在视图矩阵后再乘头显位姿。
+        const Mat4 windowViewProjection = mat4Multiply(viewProjection, headWorld);
 
         glEnable(GL_DEPTH_TEST);
         glDepthFunc(GL_LEQUAL);
@@ -1659,16 +1695,16 @@ void OpenXrApp::renderFrame(const XrFrameState& frameState) {
         glDisable(GL_BLEND);
         if (uiMode_.load() && uiTexture_ != 0) {
             // 2D 界面虚拟大屏（原版 HGhub WebView 软件渲染帧）
-            renderer_.drawUiWindow(viewProjection, layout, uiTexture_, hasFrame_);
+            renderer_.drawUiWindow(windowViewProjection, layout, uiTexture_, hasFrame_);
         } else if (isPanoramaMode(layout.stereoMode)) {
             renderer_.drawPanorama(viewProjection, layout, eye, texture, texMatrix_, hasFrame_);
         } else {
-            renderer_.drawWindow(viewProjection, layout, eye, texture, texMatrix_, hasFrame_);
+            renderer_.drawWindow(windowViewProjection, layout, eye, texture, texMatrix_, hasFrame_);
         }
         // 观影模式：贴在屏幕下边缘的快捷操作条（拉近/拉远/缩放/回中/播放/菜单）。
         if (!menuOpen && screenBarOpen_.load() && barTexture_ != 0 &&
             !isPanoramaMode(layout.stereoMode)) {
-            renderer_.drawScreenBar(viewProjection, layout,
+            renderer_.drawScreenBar(windowViewProjection, layout,
                                     screenBarLayout(layout, screenBarAspect_.load()), barTexture_);
         }
         // 头前 VR 设置菜单（双眼共用同一平面与纹理）。
@@ -1680,18 +1716,6 @@ void OpenXrApp::renderFrame(const XrFrameState& frameState) {
             renderer_.drawGazePointer(view, projection, gazePointer);
         } else {
             renderer_.drawRays(viewProjection, rays_, rayHit_, hitPoints_);
-            // 手柄射线命中的位置用小圆环准星标出来（此前是贴在画面上的白色方块，
-            // 看起来像屏幕脏了一块）。
-            for (int hand = 0; hand < 2; ++hand) {
-                if (!rayHit_[hand]) continue;
-                GazePointer cursorPointer;
-                cursorPointer.beamVisible = false;
-                cursorPointer.reticleVisible = true;
-                cursorPointer.reticlePos = hitPoints_[hand];
-                cursorPointer.reticleAlpha = 0.9f;
-                cursorPointer.progress = 0.0f;
-                renderer_.drawGazePointer(view, projection, cursorPointer);
-            }
         }
         glDisable(GL_DEPTH_TEST);
 
