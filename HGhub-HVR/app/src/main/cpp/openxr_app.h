@@ -227,6 +227,8 @@ private:
     XrSpace aimSpace_[2] = {XR_NULL_HANDLE, XR_NULL_HANDLE};
 
     PointerRay rays_[2];
+    // 手柄最近一次上报 aim 姿态的时间（纳秒）；休眠/短时丢追踪时用它保留射线常显
+    XrTime rayLastSeenTime_[2] = {0, 0};
     bool rayHit_[2] = {false, false};
     XrVector3f hitPoints_[2]{};
     bool prevPressed_[2] = {false, false};

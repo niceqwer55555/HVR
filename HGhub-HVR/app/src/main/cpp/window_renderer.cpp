@@ -699,8 +699,10 @@ void WindowRenderer::drawRays(const Mat4& viewProj,
                               const XrVector3f hitPoints[2]) {
     float lineVertices[4 * 3] = {0};
     int lineCount = 0;
+    bool anyStale = false;
     for (int hand = 0; hand < 2; ++hand) {
         if (!rays[hand].valid || !rays[hand].visible) continue;
+        if (rays[hand].stale) anyStale = true;
         XrVector3f end = rays[hand].origin;
         if (rayHit[hand]) {
             end = hitPoints[hand];
@@ -732,7 +734,12 @@ void WindowRenderer::drawRays(const Mat4& viewProj,
     if (lineCount > 0) {
         glBindBuffer(GL_ARRAY_BUFFER, lineVbo_);
         glBufferSubData(GL_ARRAY_BUFFER, 0, lineCount * 6 * sizeof(float), lineVertices);
-        glUniform4f(uColor_, 0.25f, 0.72f, 1.0f, 1.0f);
+        if (anyStale) {
+            // 休眠沿用姿态：画暗一点，提示手柄当前没在实时上报
+            glUniform4f(uColor_, 0.16f, 0.34f, 0.46f, 1.0f);
+        } else {
+            glUniform4f(uColor_, 0.25f, 0.72f, 1.0f, 1.0f);
+        }
         glDrawArrays(GL_LINES, 0, lineCount * 2);
     }
 

@@ -1124,19 +1124,37 @@ void OpenXrApp::handleInput(const XrFrameState& frameState) {
 
         rays_[hand].valid = false;
         rays_[hand].visible = false;
+        rays_[hand].stale = false;
         rays_[hand].useDrawOrigin = false;
-        if (poseState.isActive != XR_TRUE) continue;
+        // 手柄休眠时运行时会把 aim 姿态报成不活跃，此时不立刻抹掉射线：保留最近 20 s 内
+        // 的上一帧姿态并变暗常显，避免"手柄还在手上、射线却消失了"。
+        const auto keepLastPose = [&]() {
+            if (rayLastSeenTime_[hand] != 0 && now - rayLastSeenTime_[hand] < 20000000000LL) {
+                rays_[hand].valid = true;
+                rays_[hand].visible = true;
+                rays_[hand].stale = true;
+                rays_[hand].useDrawOrigin = true;
+            }
+        };
+        if (poseState.isActive != XR_TRUE) {
+            keepLastPose();
+            continue;
+        }
         XrSpaceLocation location{XR_TYPE_SPACE_LOCATION};
         location.next = nullptr;
         if (XR_FAILED(xrLocateSpace(aimSpace_[hand], aimRefSpace, frameState.predictedDisplayTime,
                                     &location))) {
+            keepLastPose();
             continue;
         }
         const bool posValid = (location.locationFlags & XR_SPACE_LOCATION_POSITION_VALID_BIT) != 0;
         const bool oriValid = (location.locationFlags & XR_SPACE_LOCATION_ORIENTATION_VALID_BIT) != 0;
         // 3DoF 手柄只有 orientation（华为 Runtime 在 3dof 声明下不上报位置）：
         // 此时射线起点取头部位置，仅用朝向定射线方向。
-        if (!oriValid) continue;
+        if (!oriValid) {
+            keepLastPose();
+            continue;
+        }
         const XrVector3f forward{0.0f, 0.0f, -1.0f};
         if (aimRefSpace == viewSpace_ && headRay_.valid) {
             // 手柄姿态相对头部（VIEW 空间）：世界方向 = 头部朝向 ∘ 手柄朝向。
@@ -1175,6 +1193,8 @@ void OpenXrApp::handleInput(const XrFrameState& frameState) {
         }
         rays_[hand].useDrawOrigin = true;
         rays_[hand].valid = true;
+        rays_[hand].stale = false;
+        rayLastSeenTime_[hand] = now;
     }
 
     // 射线常显：只要手柄在线（aim 姿态可用）就显示；单个手柄会被华为 Runtime 同时映射到
@@ -1185,11 +1205,14 @@ void OpenXrApp::handleInput(const XrFrameState& frameState) {
     // 射线状态变化时打一条日志，便于排查"手柄离线 / 射线消失"。
     static int lastRayState = -1;
     const int rayState = (rays_[0].valid ? 1 : 0) | (rays_[1].valid ? 2 : 0) |
-                         (screenBarOpen_.load() ? 4 : 0) | (menuOpen_.load() ? 8 : 0);
+                         (screenBarOpen_.load() ? 4 : 0) | (menuOpen_.load() ? 8 : 0) |
+                         (rays_[0].stale || rays_[1].stale ? 16 : 0);
     if (rayState != lastRayState) {
         lastRayState = rayState;
-        __android_log_print(ANDROID_LOG_INFO, "HvrCastXr", "射线状态：左手=%d 右手=%d 快捷条=%d 菜单=%d",
+        __android_log_print(ANDROID_LOG_INFO, "HvrCastXr",
+                            "射线状态：左手=%d 右手=%d 休眠沿用=%d 快捷条=%d 菜单=%d",
                             rays_[0].valid ? 1 : 0, rays_[1].valid ? 1 : 0,
+                            (rays_[0].stale || rays_[1].stale) ? 1 : 0,
                             screenBarOpen_.load() ? 1 : 0, menuOpen_.load() ? 1 : 0);
     }
 
