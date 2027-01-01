@@ -1389,6 +1389,16 @@ void OpenXrApp::renderFrame(const XrFrameState& frameState) {
         }
         glDisable(GL_DEPTH_TEST);
 
+        if (!loggedTexMatrix_ && eye == 0 && hasFrame_) {
+            loggedTexMatrix_ = true;
+            __android_log_print(ANDROID_LOG_INFO, kTag,
+                    "纹理矩阵: %.4f %.4f %.4f %.4f | %.4f %.4f %.4f %.4f | %.4f %.4f %.4f %.4f | %.4f %.4f %.4f %.4f",
+                    texMatrix_[0], texMatrix_[1], texMatrix_[2], texMatrix_[3],
+                    texMatrix_[4], texMatrix_[5], texMatrix_[6], texMatrix_[7],
+                    texMatrix_[8], texMatrix_[9], texMatrix_[10], texMatrix_[11],
+                    texMatrix_[12], texMatrix_[13], texMatrix_[14], texMatrix_[15]);
+        }
+
         if (!loggedFirstPixels_ && eye == 0) {
             loggedFirstPixels_ = true;
             report("首帧渲染完成: " + std::string(eyeTexture != 0 ? "标准FBO" : "默认帧缓冲重定向") +

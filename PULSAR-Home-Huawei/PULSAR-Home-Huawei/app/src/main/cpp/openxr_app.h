@@ -147,6 +147,7 @@ private:
     bool loggedFirstLocate_ = false;
     bool loggedFirstSubmit_ = false;
     bool loggedFirstPixels_ = false;
+    bool loggedTexMatrix_ = false;
     bool loggedFirstWait_ = false;
     bool loggedFirstBegin_ = false;
     bool sessionRunning_ = false;

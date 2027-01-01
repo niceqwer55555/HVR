@@ -10,8 +10,8 @@ android {
         applicationId 'dev.pulsar.home.huawei'
         minSdk 29
         targetSdk 34
-        versionCode 9
-        versionName '0.1.8-huawei'
+        versionCode 10
+        versionName '0.1.9-huawei'
 
         ndk {
             // 华为 VR SDK 3.5 官方 Demo 与真机运行时以 armeabi-v7a 为生产 ABI，
